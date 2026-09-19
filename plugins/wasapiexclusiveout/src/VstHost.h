@@ -99,6 +99,12 @@ private:
     bool inResize = false;
     std::atomic<bool> isAttachingView{false};
     
+    int initialWidth = 0;
+    int initialHeight = 0;
+    double initialAspectRatio = 1.0;
+    bool isResizableByHost = false;
+    friend class PlugFrameHelper;
+    
     double currentSampleRate = 0.0;
     int currentBlockSize = 0;
     int64_t totalSamplesProcessed = 0; // Monotonic sample counter for VST ProcessContext
