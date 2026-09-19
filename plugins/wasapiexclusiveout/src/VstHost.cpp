@@ -279,29 +279,31 @@ public:
         RECT rw = { 0, 0, newWidth, newHeight };
         AdjustWindowRectEx(&rw, dwStyle, FALSE, dwExStyle);
 
-        if (plugin) plugin->inResize = true;
+        if (plugin) {
+            plugin->inResize = true;
+            plugin->initialWidth = newWidth;
+            plugin->initialHeight = newHeight;
+            plugin->initialAspectRatio = (newHeight > 0) ? ((double)newWidth / (double)newHeight) : 1.0;
+        }
 
         SetWindowPos(parentHwnd, nullptr, 0, 0, rw.right - rw.left, rw.bottom - rw.top, SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED);
 
         // Reposition and size child windows to match new client area
         HWND child = GetWindow(parentHwnd, GW_CHILD);
         while (child) {
-            SetWindowPos(child, nullptr, 0, 0, newWidth, newHeight, SWP_NOMOVE | SWP_NOZORDER);
+            SetWindowPos(child, nullptr, 0, 0, newWidth, newHeight, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
             child = GetWindow(child, GW_HWNDNEXT);
         }
 
         if (view) {
             Steinberg::ViewRect curSize;
-            if (view->getSize(&curSize) == kResultTrue &&
-                (curSize.getWidth() != newWidth || curSize.getHeight() != newHeight)) {
+            if (view->getSize(&curSize) != kResultTrue ||
+                curSize.getWidth() != newWidth || curSize.getHeight() != newHeight) {
                 view->onSize(newSize);
             }
         }
 
         if (plugin) {
-            plugin->initialWidth = newWidth;
-            plugin->initialHeight = newHeight;
-            plugin->initialAspectRatio = (newHeight > 0) ? ((double)newWidth / (double)newHeight) : 1.0;
             plugin->inResize = false;
         }
 
@@ -1042,6 +1044,10 @@ LRESULT CALLBACK VstPlugin::WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPAR
     if (uMsg == WM_GETMINMAXINFO) {
         VstPlugin* plugin = (VstPlugin*)GetWindowLongPtr(hwnd, GWLP_USERDATA);
         if (plugin && plugin->view && plugin->viewAttached) {
+            if (plugin->inResize || !plugin->isResizableByHost) {
+                return 0;
+            }
+
             MINMAXINFO* mmi = (MINMAXINFO*)lParam;
             DWORD dwStyle = (DWORD)GetWindowLong(hwnd, GWL_STYLE);
             DWORD dwExStyle = (DWORD)GetWindowLong(hwnd, GWL_EXSTYLE);
@@ -1063,19 +1069,6 @@ LRESULT CALLBACK VstPlugin::WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPAR
             mmi->ptMinTrackSize.x = rcMin.right - rcMin.left;
             mmi->ptMinTrackSize.y = rcMin.bottom - rcMin.top;
 
-            if (!plugin->isResizableByHost) {
-                Steinberg::ViewRect cur;
-                int maxW = plugin->initialWidth;
-                int maxH = plugin->initialHeight;
-                if (plugin->view->getSize(&cur) == kResultTrue && cur.getWidth() > 0 && cur.getHeight() > 0) {
-                    maxW = cur.getWidth();
-                    maxH = cur.getHeight();
-                }
-                RECT rcMax = { 0, 0, maxW, maxH };
-                AdjustWindowRectEx(&rcMax, dwStyle, FALSE, dwExStyle);
-                mmi->ptMaxTrackSize.x = rcMax.right - rcMax.left;
-                mmi->ptMaxTrackSize.y = rcMax.bottom - rcMax.top;
-            }
             return 0;
         }
     }
