@@ -131,6 +131,9 @@ class WasapiExclusiveOut : public IOutput {
         std::vector<float> resampleFifo;
         std::vector<float> vstBlockBuffer;
         std::vector<float> stereoBuffer;
+        std::vector<uint8_t> recentOutputBuffer;
+        std::vector<uint8_t> pausedUnplayedBuffer;
+        size_t maxRecentBytes;
         bool deviceChanged;
         HANDLE mmcssHandle;
         HANDLE hAudioEvent;

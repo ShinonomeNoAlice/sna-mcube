@@ -439,7 +439,8 @@ WasapiExclusiveOut::WasapiExclusiveOut()
 , mmcssHandle(nullptr)
 , hAudioEvent(nullptr)
 , volume(1.0f)
-, headroomMultiplier(1.0f) {
+, headroomMultiplier(1.0f)
+, maxRecentBytes(0) {
     ZeroMemory(&waveFormat, sizeof(WAVEFORMATEXTENSIBLE));
     timeBeginPeriod(1);
 }
@@ -477,6 +478,26 @@ void WasapiExclusiveOut::Pause() {
     if (this->audioClient) {
         this->audioClient->Stop();
         if (::prefs && prefs->GetBool(PREF_RELEASE_ON_PAUSE, false)) {
+            UINT32 unplayedFrames = 0;
+            if (this->audioClient->GetCurrentPadding(&unplayedFrames) == S_OK && unplayedFrames > 0) {
+                size_t bytesPerFrame = this->waveFormat.Format.nBlockAlign;
+                if (bytesPerFrame > 0) {
+                    size_t availableFrames = this->recentOutputBuffer.size() / bytesPerFrame;
+                    if (unplayedFrames > availableFrames) {
+                        unplayedFrames = (UINT32)availableFrames;
+                    }
+                    size_t unplayedBytes = (size_t)unplayedFrames * bytesPerFrame;
+                    if (unplayedBytes > 0) {
+                        this->pausedUnplayedBuffer.assign(
+                            this->recentOutputBuffer.end() - unplayedBytes,
+                            this->recentOutputBuffer.end()
+                        );
+                        LogInfo("[WASAPI] Preserved " + std::to_string(unplayedFrames) + 
+                                " unplayed frames (" + std::to_string(unplayedBytes) + " bytes) on Pause");
+                    }
+                }
+            }
+
             LogInfo("release_device_on_pause is enabled. Releasing exclusive lock on Pause.");
             this->Reset();
         }
@@ -511,6 +532,8 @@ void WasapiExclusiveOut::Stop() {
     this->state = StateStopped;
 
     Lock lock(this->stateMutex);
+    this->pausedUnplayedBuffer.clear();
+    this->recentOutputBuffer.clear();
     if (this->audioClient) {
         this->audioClient->Stop();
         this->audioClient->Reset();
@@ -650,6 +673,74 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
         this->vstChain->SetSampleRateAndBlockSize(this->configuredSampleRate, activeBlockSize);
     }
 
+    // Step 2.5: If we have preserved unplayed frames from a pause with release_device_on_pause,
+    // write them to the hardware buffer first before processing incoming buffers.
+    if (!this->pausedUnplayedBuffer.empty()) {
+        size_t bytesPerFrame = this->waveFormat.Format.nBlockAlign;
+        if (bytesPerFrame > 0) {
+            size_t totalUnplayedFrames = this->pausedUnplayedBuffer.size() / bytesPerFrame;
+            size_t offset = 0;
+
+            while (offset < totalUnplayedFrames && this->state == StatePlaying) {
+                UINT32 chunkSize = (UINT32)(totalUnplayedFrames - offset);
+                if (chunkSize > (UINT32)activeBlockSize) {
+                    chunkSize = (UINT32)activeBlockSize;
+                }
+
+                while (this->state == StatePlaying) {
+                    UINT32 padding = 0;
+                    if (this->audioClient->GetCurrentPadding(&padding) != S_OK) {
+                        return OutputState::FormatError;
+                    }
+                    UINT32 available = (this->outputBufferFrames - padding);
+                    if (available >= chunkSize) {
+                        break;
+                    }
+                    if (this->hAudioEvent) {
+                        WaitForSingleObject(this->hAudioEvent, 20);
+                    } else {
+                        Sleep(1);
+                    }
+                }
+
+                if (this->state != StatePlaying) {
+                    break;
+                }
+
+                BYTE* data = nullptr;
+                HRESULT hr = this->renderClient->GetBuffer(chunkSize, &data);
+                if (FAILED(hr)) {
+                    LogError("Step 2.5 GetBuffer failed: " + HresultToString(hr));
+                    return OutputState::FormatError;
+                }
+                size_t bytesToCopy = (size_t)chunkSize * bytesPerFrame;
+                memcpy(data, this->pausedUnplayedBuffer.data() + (offset * bytesPerFrame), bytesToCopy);
+
+                this->recentOutputBuffer.insert(this->recentOutputBuffer.end(), (const uint8_t*)data, (const uint8_t*)data + bytesToCopy);
+                if (this->maxRecentBytes > 0 && this->recentOutputBuffer.size() > this->maxRecentBytes) {
+                    size_t excessFrames = (this->recentOutputBuffer.size() - this->maxRecentBytes) / bytesPerFrame;
+                    size_t excessBytes = excessFrames * bytesPerFrame;
+                    if (excessBytes > 0) {
+                        this->recentOutputBuffer.erase(this->recentOutputBuffer.begin(), this->recentOutputBuffer.begin() + excessBytes);
+                    }
+                }
+
+                this->renderClient->ReleaseBuffer(chunkSize, 0);
+
+                offset += chunkSize;
+            }
+
+            if (offset >= totalUnplayedFrames) {
+                this->pausedUnplayedBuffer.clear();
+            } else {
+                this->pausedUnplayedBuffer.erase(
+                    this->pausedUnplayedBuffer.begin(),
+                    this->pausedUnplayedBuffer.begin() + (offset * bytesPerFrame)
+                );
+            }
+        }
+    }
+
     // Step 3: Loop and process chunks paced by hardware DAC
     UINT32 offsetFrames = 0;
     while (offsetFrames < framesToWrite) {
@@ -724,6 +815,17 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
                 }
             }
 
+            size_t bytesPerFrame = this->waveFormat.Format.nBlockAlign;
+            size_t bytesWritten = (size_t)chunkSize * bytesPerFrame;
+            this->recentOutputBuffer.insert(this->recentOutputBuffer.end(), (const uint8_t*)data, (const uint8_t*)data + bytesWritten);
+            if (this->maxRecentBytes > 0 && this->recentOutputBuffer.size() > this->maxRecentBytes && bytesPerFrame > 0) {
+                size_t excessFrames = (this->recentOutputBuffer.size() - this->maxRecentBytes) / bytesPerFrame;
+                size_t excessBytes = excessFrames * bytesPerFrame;
+                if (excessBytes > 0) {
+                    this->recentOutputBuffer.erase(this->recentOutputBuffer.begin(), this->recentOutputBuffer.begin() + excessBytes);
+                }
+            }
+
             this->renderClient->ReleaseBuffer(chunkSize, 0);
         }
         
@@ -745,6 +847,7 @@ void WasapiExclusiveOut::Reset() {
     this->resampleFifo.clear();
     this->vstBlockBuffer.clear();
     this->stereoBuffer.clear();
+    this->recentOutputBuffer.clear();
 
     if (this->audioClock) {
         this->audioClock->Release();
@@ -1552,11 +1655,20 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
         return false;
     }
 
+    if (rateChanged || cachedInputRate != (int)buffer->SampleRate() || cachedFormatType != this->targetFormatType || cachedConfiguredChannels != this->configuredChannels) {
+        this->pausedUnplayedBuffer.clear();
+        this->recentOutputBuffer.clear();
+    }
+
     if ((result = this->audioClient->GetBufferSize(&this->outputBufferFrames)) != S_OK) {
         return false;
     }
 
     this->latency = (float) outputBufferFrames / (float) this->configuredSampleRate;
+    this->maxRecentBytes = (size_t)this->outputBufferFrames * this->waveFormat.Format.nBlockAlign * 2;
+    if (this->maxRecentBytes > 0) {
+        this->recentOutputBuffer.reserve(this->maxRecentBytes + (this->waveFormat.Format.nBlockAlign * 4096));
+    }
 
     if ((result = this->audioClient->GetService(__uuidof(IAudioRenderClient), (void**) &this->renderClient)) != S_OK) {
         return false;
