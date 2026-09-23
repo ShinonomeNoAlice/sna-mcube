@@ -1608,6 +1608,20 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
         durationCandidates.push_back(minimumPeriod);
     }
 
+    std::vector<REFERENCE_TIME> eventDurationCandidates;
+    for (int mult : { 2, 1, 4, 8, 16 }) {
+        REFERENCE_TIME d = defaultPeriod * mult;
+        if (d <= 2000000 && std::find(eventDurationCandidates.begin(), eventDurationCandidates.end(), d) == eventDurationCandidates.end()) {
+            eventDurationCandidates.push_back(d);
+        }
+    }
+    if (minimumPeriod != defaultPeriod && std::find(eventDurationCandidates.begin(), eventDurationCandidates.end(), minimumPeriod) == eventDurationCandidates.end()) {
+        eventDurationCandidates.push_back(minimumPeriod);
+    }
+    if (std::find(eventDurationCandidates.begin(), eventDurationCandidates.end(), preferredDuration) == eventDurationCandidates.end()) {
+        eventDurationCandidates.push_back(preferredDuration);
+    }
+
     // Determine target sample rates to try
     std::string oversampling = getPreferenceString<std::string>(prefs, PREF_SOXR_OVERSAMPLING, "No Scaling");
     DWORD nativeRate = buffer->SampleRate();
@@ -1682,7 +1696,7 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
         this->configuredChannels = cachedConfiguredChannels;
 
         // Try Event-driven mode first across duration candidates
-        for (REFERENCE_TIME dur : durationCandidates) {
+        for (REFERENCE_TIME dur : eventDurationCandidates) {
             result = this->InitializeAudioClientWithEvent(
                 dur,
                 cachedConfiguredRate,
@@ -1838,7 +1852,7 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
 
             if (formatFoundForRate && selectedTarget) {
                 // Try Event-driven mode first across duration candidates
-                for (REFERENCE_TIME dur : durationCandidates) {
+                for (REFERENCE_TIME dur : eventDurationCandidates) {
                     result = this->InitializeAudioClientWithEvent(
                         dur,
                         targetRate,
@@ -1908,6 +1922,19 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
 
     if ((result = this->audioClient->GetService(__uuidof(IAudioClock), (void**) &this->audioClock)) != S_OK) {
         return false;
+    }
+
+    // Prefill initial silence packet before starting hardware stream in event mode.
+    // Per Microsoft WASAPI specification, exclusive event-driven rendering streams MUST
+    // prefill the buffer before calling IAudioClient::Start(), otherwise the hardware
+    // loops uninitialized memory or fails to signal the event callback.
+    if (this->hAudioEvent) {
+        BYTE* pData = nullptr;
+        if (SUCCEEDED(this->renderClient->GetBuffer(this->outputBufferFrames, &pData))) {
+            ZeroMemory(pData, (size_t)this->outputBufferFrames * this->waveFormat.Format.nBlockAlign);
+            this->renderClient->ReleaseBuffer(this->outputBufferFrames, 0);
+            LogInfo("[Init] Prefilled initial silence packet (" + std::to_string(this->outputBufferFrames) + " frames)");
+        }
     }
 
     if ((result = this->audioClient->Start()) != S_OK) {
@@ -2002,25 +2029,46 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
     // or brief hardware-induced stutter. Writing a short period of silence allows the DAC to stabilize.
     int settlingMs = ::prefs ? ::prefs->GetInt(PREF_DAC_SETTLING_MS, 0) : 0;
     if (settlingMs > 0 && rateChanged) {
+        LogInfo("[DAC] Settling clock for " + std::to_string(settlingMs) + " ms at " + std::to_string(this->configuredSampleRate) + " Hz...");
         UINT32 silenceFramesNeeded = (UINT32)(this->configuredSampleRate * (settlingMs / 1000.0));
-        UINT32 silenceFramesWritten = 0;
+        UINT32 silenceFramesWritten = this->hAudioEvent ? this->outputBufferFrames : 0;
 
-        while (silenceFramesWritten < silenceFramesNeeded) {
-            UINT32 padding = 0;
-            if (this->audioClient->GetCurrentPadding(&padding) == S_OK) {
-                UINT32 available = this->outputBufferFrames - padding;
-                if (available > 0) {
-                    UINT32 toWrite = (std::min)(available, silenceFramesNeeded - silenceFramesWritten);
-                    BYTE* data = nullptr;
-                    if (this->renderClient->GetBuffer(toWrite, &data) == S_OK) {
-                        ZeroMemory(data, toWrite * wf.Format.nBlockAlign);
-                        this->renderClient->ReleaseBuffer(toWrite, 0);
-                        silenceFramesWritten += toWrite;
-                    }
+        if (this->hAudioEvent) {
+            while (silenceFramesWritten < silenceFramesNeeded && this->state == StatePlaying) {
+                DWORD waitRes = WaitForSingleObject(this->hAudioEvent, 200);
+                if (waitRes != WAIT_OBJECT_0 || this->state != StatePlaying) {
+                    break;
+                }
+                BYTE* data = nullptr;
+                if (SUCCEEDED(this->renderClient->GetBuffer(this->outputBufferFrames, &data))) {
+                    ZeroMemory(data, (size_t)this->outputBufferFrames * this->waveFormat.Format.nBlockAlign);
+                    this->renderClient->ReleaseBuffer(this->outputBufferFrames, 0);
+                    silenceFramesWritten += this->outputBufferFrames;
+                } else {
+                    break;
                 }
             }
-            Sleep(10);
+        } else {
+            // Polling mode settling with timeout guard
+            int maxIter = (settlingMs / 10) + 20;
+            while (silenceFramesWritten < silenceFramesNeeded && --maxIter > 0 && this->state == StatePlaying) {
+                UINT32 padding = 0;
+                if (this->audioClient->GetCurrentPadding(&padding) == S_OK) {
+                    UINT32 available = this->outputBufferFrames - padding;
+                    if (available > 0) {
+                        UINT32 toWrite = (std::min)(available, silenceFramesNeeded - silenceFramesWritten);
+                        BYTE* data = nullptr;
+                        if (this->renderClient->GetBuffer(toWrite, &data) == S_OK) {
+                            ZeroMemory(data, (size_t)toWrite * this->waveFormat.Format.nBlockAlign);
+                            this->renderClient->ReleaseBuffer(toWrite, 0);
+                            silenceFramesWritten += toWrite;
+                        }
+                    }
+                }
+                Sleep(10);
+            }
         }
+        LogInfo("[DAC] Settling completed: wrote " + std::to_string(silenceFramesWritten) + " silence frames");
     }
 
     double headroomDb = 0.0;
