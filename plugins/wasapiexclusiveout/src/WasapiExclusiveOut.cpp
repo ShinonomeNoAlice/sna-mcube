@@ -538,16 +538,8 @@ void WasapiExclusiveOut::Stop() {
     }
 
     Lock lock(this->stateMutex);
-    this->stagingBuffer.clear();
+    this->Reset();
     this->pausedUnplayedBuffer.clear();
-    this->recentOutputBuffer.clear();
-    if (this->audioClient) {
-        this->audioClient->Stop();
-        this->audioClient->Reset();
-    }
-    if (this->resampler) {
-        soxr_clear((soxr_t)this->resampler);
-    }
     if (this->vstChain) {
         this->vstChain->Reset();
     }
@@ -2078,5 +2070,17 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
     this->headroomMultiplier = (float)std::pow(10.0, headroomDb / 20.0);
 
     this->configuredInputChannels = buffer->Channels();
+
+    bool vstEnabled = ::prefs && prefs->GetBool(PREF_VST_ENABLED, true);
+    if (vstEnabled && this->vstChain) {
+        int activeBlockSize = 1024;
+        std::string bsStr = getPreferenceString<std::string>(prefs, PREF_VST_BLOCK_SIZE, "1024");
+        if (bsStr == "512") activeBlockSize = 512;
+        else if (bsStr == "1024") activeBlockSize = 1024;
+        else if (bsStr == "2048") activeBlockSize = 2048;
+        else if (bsStr == "4096") activeBlockSize = 4096;
+        this->vstChain->SetSampleRateAndBlockSize(this->configuredSampleRate, activeBlockSize);
+    }
+
     return true;
 }

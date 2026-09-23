@@ -1596,11 +1596,19 @@ void VstChain::WatchThread() {
 }
 
 void VstChain::SetSampleRateAndBlockSize(double sampleRate, int blockSize) {
+    int activeBlock = (blockSize > 0) ? blockSize : 1024;
+    {
+        std::lock_guard<std::mutex> lock(chainMutex);
+        if (this->currentSampleRate == sampleRate && this->currentBlockSize == activeBlock) {
+            return;
+        }
+    }
+
     if (hostThreadId != 0 && GetCurrentThreadId() != hostThreadId) {
         if (this->msgHwnd) {
             SampleRateChangeRequest req;
             req.sampleRate = sampleRate;
-            req.blockSize = blockSize;
+            req.blockSize = activeBlock;
             req.completionEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
             
             if (req.completionEvent) {
@@ -1614,11 +1622,9 @@ void VstChain::SetSampleRateAndBlockSize(double sampleRate, int blockSize) {
 
     std::lock_guard<std::mutex> lock(chainMutex);
     currentSampleRate = sampleRate;
-    int neededBlock = blockSize * 2;
-    if (neededBlock > currentBlockSize) currentBlockSize = neededBlock;
-    if (currentBlockSize < 16384) currentBlockSize = 16384;
+    currentBlockSize = activeBlock;
     for (auto& p : plugins) {
-        p->SetSampleRateAndBlockSize(sampleRate, blockSize);
+        p->SetSampleRateAndBlockSize(sampleRate, activeBlock);
     }
 }
 
