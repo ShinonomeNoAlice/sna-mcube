@@ -434,6 +434,8 @@ WasapiExclusiveOut::WasapiExclusiveOut()
 , cachedCustomPassband(0.0)
 , cachedCustomStopband(0.0)
 , cachedCustomDoublePrec(false)
+, cachedVstEnabled(true)
+, cachedVstBlockSize("1024")
 , resampler(nullptr)
 , deviceChanged(false)
 , mmcssHandle(nullptr)
@@ -1434,6 +1436,8 @@ bool WasapiExclusiveOut::CheckPreferencesChanged() {
     double customPassband = prefs ? prefs->GetDouble(PREF_SOXR_CUSTOM_PASSBAND_END, 0.913) : 0.913;
     double customStopband = prefs ? prefs->GetDouble(PREF_SOXR_CUSTOM_STOPBAND_BEGIN, 1.0) : 1.0;
     bool customDoublePrec = prefs ? prefs->GetBool(PREF_SOXR_CUSTOM_DOUBLE_PRECISION, false) : false;
+    bool currentVstEnabled = prefs ? prefs->GetBool(PREF_VST_ENABLED, true) : true;
+    std::string currentVstBlockSize = getPreferenceString<std::string>(prefs, PREF_VST_BLOCK_SIZE, "1024");
 
     if (this->cachedOversampling != currentOversampling ||
         this->cachedSoxrPreset != currentPreset ||
@@ -1443,7 +1447,9 @@ bool WasapiExclusiveOut::CheckPreferencesChanged() {
         this->cachedCustomPhase != customPhase ||
         this->cachedCustomPassband != customPassband ||
         this->cachedCustomStopband != customStopband ||
-        this->cachedCustomDoublePrec != customDoublePrec)
+        this->cachedCustomDoublePrec != customDoublePrec ||
+        this->cachedVstEnabled != currentVstEnabled ||
+        this->cachedVstBlockSize != currentVstBlockSize)
     {
         this->cachedOversampling = currentOversampling;
         this->cachedSoxrPreset = currentPreset;
@@ -1454,6 +1460,8 @@ bool WasapiExclusiveOut::CheckPreferencesChanged() {
         this->cachedCustomPassband = customPassband;
         this->cachedCustomStopband = customStopband;
         this->cachedCustomDoublePrec = customDoublePrec;
+        this->cachedVstEnabled = currentVstEnabled;
+        this->cachedVstBlockSize = currentVstBlockSize;
         return true;
     }
     return false;
@@ -1916,27 +1924,7 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
         return false;
     }
 
-    // Prefill initial silence packet before starting hardware stream in event mode.
-    // Per Microsoft WASAPI specification, exclusive event-driven rendering streams MUST
-    // prefill the buffer before calling IAudioClient::Start(), otherwise the hardware
-    // loops uninitialized memory or fails to signal the event callback.
-    if (this->hAudioEvent) {
-        BYTE* pData = nullptr;
-        if (SUCCEEDED(this->renderClient->GetBuffer(this->outputBufferFrames, &pData))) {
-            ZeroMemory(pData, (size_t)this->outputBufferFrames * this->waveFormat.Format.nBlockAlign);
-            this->renderClient->ReleaseBuffer(this->outputBufferFrames, 0);
-            LogInfo("[Init] Prefilled initial silence packet (" + std::to_string(this->outputBufferFrames) + " frames)");
-        }
-    }
-
-    if ((result = this->audioClient->Start()) != S_OK) {
-        return false;
-    }
-
-    this->state = StatePlaying;
-    this->SetVolume(this->volume);
-
-    // Create or reset soxr resampler
+    // 1. Create or reset soxr resampler
     if (this->resampler) {
         soxr_delete((soxr_t)this->resampler);
         this->resampler = nullptr;
@@ -2014,8 +2002,77 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
     }
 
     this->rate = buffer->SampleRate();
+    this->configuredInputChannels = buffer->Channels();
 
-    // Write silence to let the DAC clock settle.
+    double headroomDb = 0.0;
+    if (::prefs) {
+        headroomDb = ::prefs->GetDouble(PREF_HEADROOM_DB, 0.0);
+    }
+    this->headroomMultiplier = (float)std::pow(10.0, headroomDb / 20.0);
+
+    // 2. Instantiate and configure VST host BEFORE starting the hardware audio client.
+    // Loading VST plugins, restoring plugin states, and configuring sample rate can take
+    // hundreds of milliseconds or even seconds (especially on cold start). If audioClient
+    // was already running, the hardware buffer would completely underflow during VST load,
+    // causing severe audio dropouts, desynchronization, or slowed playback on the first track.
+    bool vstEnabled = ::prefs && prefs->GetBool(PREF_VST_ENABLED, true);
+    if (vstEnabled) {
+        if (!this->vstChain) {
+            std::string tomlPath = getVstConfigPath();
+            LogInfo("[VST] Instantiating VstChain from " + tomlPath);
+            this->vstChain = std::make_unique<VstChain>(tomlPath);
+        }
+        int activeBlockSize = 1024;
+        if (::prefs) {
+            std::string bsStr = getPreferenceString<std::string>(prefs, PREF_VST_BLOCK_SIZE, "1024");
+            if (bsStr == "512") activeBlockSize = 512;
+            else if (bsStr == "1024") activeBlockSize = 1024;
+            else if (bsStr == "2048") activeBlockSize = 2048;
+            else if (bsStr == "4096") activeBlockSize = 4096;
+            else if (bsStr == "Passthrough") {
+                UINT32 inputFrames = buffer->Samples() / buffer->Channels();
+                if (this->configuredSampleRate != buffer->SampleRate()) {
+                    activeBlockSize = (int)((double)inputFrames * (double)this->configuredSampleRate / (double)buffer->SampleRate());
+                } else {
+                    activeBlockSize = (int)inputFrames;
+                }
+            }
+        }
+        if (activeBlockSize <= 0) activeBlockSize = 1024;
+
+        if (this->vstChain->GetCurrentSampleRate() != this->configuredSampleRate || 
+            this->vstChain->GetCurrentBlockSize() != activeBlockSize) 
+        {
+            this->vstChain->SetSampleRateAndBlockSize(this->configuredSampleRate, activeBlockSize);
+        }
+    } else {
+        if (this->vstChain) {
+            this->vstChain.reset();
+        }
+    }
+
+    // 3. Prefill initial silence packet before starting hardware stream in event mode.
+    // Per Microsoft WASAPI specification, exclusive event-driven rendering streams MUST
+    // prefill the buffer before calling IAudioClient::Start(), otherwise the hardware
+    // loops uninitialized memory or fails to signal the event callback.
+    if (this->hAudioEvent) {
+        BYTE* pData = nullptr;
+        if (SUCCEEDED(this->renderClient->GetBuffer(this->outputBufferFrames, &pData))) {
+            ZeroMemory(pData, (size_t)this->outputBufferFrames * this->waveFormat.Format.nBlockAlign);
+            this->renderClient->ReleaseBuffer(this->outputBufferFrames, 0);
+            LogInfo("[Init] Prefilled initial silence packet (" + std::to_string(this->outputBufferFrames) + " frames)");
+        }
+    }
+
+    if ((result = this->audioClient->Start()) != S_OK) {
+        LogError("[Init] audioClient->Start failed: " + HresultToString(result));
+        return false;
+    }
+
+    this->state = StatePlaying;
+    this->SetVolume(this->volume);
+
+    // 4. Write silence to let the DAC clock settle.
     // Rationale: When sample rates or formats change, the hardware DAC clock must re-lock to the new frequency.
     // If audio playback begins immediately, this re-locking process often produces an audible click, pop,
     // or brief hardware-induced stutter. Writing a short period of silence allows the DAC to stabilize.
@@ -2061,25 +2118,6 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
             }
         }
         LogInfo("[DAC] Settling completed: wrote " + std::to_string(silenceFramesWritten) + " silence frames");
-    }
-
-    double headroomDb = 0.0;
-    if (::prefs) {
-        headroomDb = ::prefs->GetDouble(PREF_HEADROOM_DB, 0.0);
-    }
-    this->headroomMultiplier = (float)std::pow(10.0, headroomDb / 20.0);
-
-    this->configuredInputChannels = buffer->Channels();
-
-    bool vstEnabled = ::prefs && prefs->GetBool(PREF_VST_ENABLED, true);
-    if (vstEnabled && this->vstChain) {
-        int activeBlockSize = 1024;
-        std::string bsStr = getPreferenceString<std::string>(prefs, PREF_VST_BLOCK_SIZE, "1024");
-        if (bsStr == "512") activeBlockSize = 512;
-        else if (bsStr == "1024") activeBlockSize = 1024;
-        else if (bsStr == "2048") activeBlockSize = 2048;
-        else if (bsStr == "4096") activeBlockSize = 4096;
-        this->vstChain->SetSampleRateAndBlockSize(this->configuredSampleRate, activeBlockSize);
     }
 
     return true;

@@ -126,6 +126,8 @@ class WasapiExclusiveOut : public IOutput {
         double cachedCustomPassband;
         double cachedCustomStopband;
         bool cachedCustomDoublePrec;
+        bool cachedVstEnabled;
+        std::string cachedVstBlockSize;
         float headroomMultiplier;
         void* resampler;
         std::vector<float> resampleBuffer;
