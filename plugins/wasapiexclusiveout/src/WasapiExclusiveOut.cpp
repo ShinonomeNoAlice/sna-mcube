@@ -472,6 +472,9 @@ void WasapiExclusiveOut::Release() {
 
 void WasapiExclusiveOut::Pause() {
     this->state = StatePaused;
+    if (this->hAudioEvent) {
+        SetEvent(this->hAudioEvent);
+    }
 
     Lock lock(this->stateMutex);
 
@@ -530,8 +533,12 @@ double WasapiExclusiveOut::GetVolume() {
 
 void WasapiExclusiveOut::Stop() {
     this->state = StateStopped;
+    if (this->hAudioEvent) {
+        SetEvent(this->hAudioEvent);
+    }
 
     Lock lock(this->stateMutex);
+    this->stagingBuffer.clear();
     this->pausedUnplayedBuffer.clear();
     this->recentOutputBuffer.clear();
     if (this->audioClient) {
@@ -547,6 +554,76 @@ void WasapiExclusiveOut::Stop() {
 }
 
 void WasapiExclusiveOut::Drain() {
+    {
+        Lock lock(this->stateMutex);
+        if (this->hAudioEvent && this->renderClient && !this->stagingBuffer.empty() && this->state == StatePlaying) {
+            UINT32 currentChannels = this->configuredChannels;
+            if (currentChannels > 0 && this->outputBufferFrames > 0) {
+                size_t framesInStaging = this->stagingBuffer.size() / currentChannels;
+                if (framesInStaging > 0 && framesInStaging < this->outputBufferFrames) {
+                    size_t neededSamples = (size_t)(this->outputBufferFrames - framesInStaging) * currentChannels;
+                    this->stagingBuffer.insert(this->stagingBuffer.end(), neededSamples, 0.0f);
+                    
+                    DWORD waitRes = WaitForSingleObject(this->hAudioEvent, 200);
+                    if (waitRes == WAIT_OBJECT_0) {
+                        BYTE* data = nullptr;
+                        if (SUCCEEDED(this->renderClient->GetBuffer(this->outputBufferFrames, &data))) {
+                            float* chunkSrc = this->stagingBuffer.data();
+                            UINT32 chunkSize = this->outputBufferFrames;
+                            UINT32 chunkSamples = chunkSize * currentChannels;
+                            bool vstEnabled = ::prefs && prefs->GetBool(PREF_VST_ENABLED, true);
+                            if (vstEnabled && this->vstChain) {
+                                this->vstChain->Process(chunkSrc, chunkSize, currentChannels, 0);
+                            }
+                            float vol = (float)this->volume * this->headroomMultiplier;
+                            if (this->targetFormatType == FormatFloat32) {
+                                float* dst = (float*) data;
+                                for (UINT32 i = 0; i < chunkSamples; ++i) dst[i] = chunkSrc[i] * vol;
+                            }
+                            else if (this->targetFormatType == FormatPCM32) {
+                                int32_t* dst = (int32_t*) data;
+                                for (UINT32 i = 0; i < chunkSamples; ++i) {
+                                    double s = (double)chunkSrc[i] * (double)vol;
+                                    if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
+                                    dst[i] = (int32_t)(s * 2147483647.0);
+                                }
+                            }
+                            else if (this->targetFormatType == FormatPCM24In32) {
+                                int32_t* dst = (int32_t*) data;
+                                for (UINT32 i = 0; i < chunkSamples; ++i) {
+                                    double s = (double)chunkSrc[i] * (double)vol;
+                                    if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
+                                    dst[i] = ((int32_t)(s * 8388607.0)) << 8;
+                                }
+                            }
+                            else if (this->targetFormatType == FormatPCM24Packed) {
+                                uint8_t* dst = (uint8_t*) data;
+                                for (UINT32 i = 0; i < chunkSamples; ++i) {
+                                    double s = (double)chunkSrc[i] * (double)vol;
+                                    if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
+                                    int32_t val = (int32_t)(s * 8388607.0);
+                                    dst[3 * i] = val & 0xFF;
+                                    dst[3 * i + 1] = (val >> 8) & 0xFF;
+                                    dst[3 * i + 2] = (val >> 16) & 0xFF;
+                                }
+                            }
+                            else if (this->targetFormatType == FormatPCM16) {
+                                int16_t* dst = (int16_t*) data;
+                                for (UINT32 i = 0; i < chunkSamples; ++i) {
+                                    double s = (double)chunkSrc[i] * (double)vol;
+                                    if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
+                                    dst[i] = (int16_t)(s * 32767.0);
+                                }
+                            }
+                            this->renderClient->ReleaseBuffer(this->outputBufferFrames, 0);
+                        }
+                    }
+                    this->stagingBuffer.clear();
+                }
+            }
+        }
+    }
+
     int sleepMs = (int) (round(this->Latency()) * 1000.0f);
 
     while (this->state != StateStopped && sleepMs > 0) {
@@ -681,53 +758,85 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
             size_t totalUnplayedFrames = this->pausedUnplayedBuffer.size() / bytesPerFrame;
             size_t offset = 0;
 
-            while (offset < totalUnplayedFrames && this->state == StatePlaying) {
-                UINT32 chunkSize = (UINT32)(totalUnplayedFrames - offset);
-                if (chunkSize > (UINT32)activeBlockSize) {
-                    chunkSize = (UINT32)activeBlockSize;
-                }
-
-                while (this->state == StatePlaying) {
-                    UINT32 padding = 0;
-                    if (this->audioClient->GetCurrentPadding(&padding) != S_OK) {
-                        return OutputState::FormatError;
-                    }
-                    UINT32 available = (this->outputBufferFrames - padding);
-                    if (available >= chunkSize) {
+            if (this->hAudioEvent) {
+                while (offset < totalUnplayedFrames && this->state == StatePlaying) {
+                    DWORD waitRes = WaitForSingleObject(this->hAudioEvent, 200);
+                    if (waitRes != WAIT_OBJECT_0 || this->state != StatePlaying) {
                         break;
                     }
-                    if (this->hAudioEvent) {
-                        WaitForSingleObject(this->hAudioEvent, 20);
-                    } else {
+
+                    BYTE* data = nullptr;
+                    HRESULT hr = this->renderClient->GetBuffer(this->outputBufferFrames, &data);
+                    if (FAILED(hr)) {
+                        LogError("Step 2.5 Event GetBuffer failed: " + HresultToString(hr));
+                        return OutputState::FormatError;
+                    }
+
+                    size_t framesRemaining = totalUnplayedFrames - offset;
+                    size_t framesToCopy = (framesRemaining < this->outputBufferFrames) ? framesRemaining : this->outputBufferFrames;
+                    size_t bytesToCopy = framesToCopy * bytesPerFrame;
+                    memcpy(data, this->pausedUnplayedBuffer.data() + (offset * bytesPerFrame), bytesToCopy);
+                    if (framesToCopy < this->outputBufferFrames) {
+                        ZeroMemory(data + bytesToCopy, (this->outputBufferFrames - framesToCopy) * bytesPerFrame);
+                    }
+
+                    this->recentOutputBuffer.insert(this->recentOutputBuffer.end(), (const uint8_t*)data, (const uint8_t*)data + (this->outputBufferFrames * bytesPerFrame));
+                    if (this->maxRecentBytes > 0 && this->recentOutputBuffer.size() > this->maxRecentBytes) {
+                        size_t excessFrames = (this->recentOutputBuffer.size() - this->maxRecentBytes) / bytesPerFrame;
+                        size_t excessBytes = excessFrames * bytesPerFrame;
+                        if (excessBytes > 0) {
+                            this->recentOutputBuffer.erase(this->recentOutputBuffer.begin(), this->recentOutputBuffer.begin() + excessBytes);
+                        }
+                    }
+
+                    this->renderClient->ReleaseBuffer(this->outputBufferFrames, 0);
+                    offset += framesToCopy;
+                }
+            } else {
+                while (offset < totalUnplayedFrames && this->state == StatePlaying) {
+                    UINT32 chunkSize = (UINT32)(totalUnplayedFrames - offset);
+                    if (chunkSize > (UINT32)activeBlockSize) {
+                        chunkSize = (UINT32)activeBlockSize;
+                    }
+
+                    while (this->state == StatePlaying) {
+                        UINT32 padding = 0;
+                        if (this->audioClient->GetCurrentPadding(&padding) != S_OK) {
+                            return OutputState::FormatError;
+                        }
+                        UINT32 available = (this->outputBufferFrames - padding);
+                        if (available >= chunkSize) {
+                            break;
+                        }
                         Sleep(1);
                     }
-                }
 
-                if (this->state != StatePlaying) {
-                    break;
-                }
-
-                BYTE* data = nullptr;
-                HRESULT hr = this->renderClient->GetBuffer(chunkSize, &data);
-                if (FAILED(hr)) {
-                    LogError("Step 2.5 GetBuffer failed: " + HresultToString(hr));
-                    return OutputState::FormatError;
-                }
-                size_t bytesToCopy = (size_t)chunkSize * bytesPerFrame;
-                memcpy(data, this->pausedUnplayedBuffer.data() + (offset * bytesPerFrame), bytesToCopy);
-
-                this->recentOutputBuffer.insert(this->recentOutputBuffer.end(), (const uint8_t*)data, (const uint8_t*)data + bytesToCopy);
-                if (this->maxRecentBytes > 0 && this->recentOutputBuffer.size() > this->maxRecentBytes) {
-                    size_t excessFrames = (this->recentOutputBuffer.size() - this->maxRecentBytes) / bytesPerFrame;
-                    size_t excessBytes = excessFrames * bytesPerFrame;
-                    if (excessBytes > 0) {
-                        this->recentOutputBuffer.erase(this->recentOutputBuffer.begin(), this->recentOutputBuffer.begin() + excessBytes);
+                    if (this->state != StatePlaying) {
+                        break;
                     }
+
+                    BYTE* data = nullptr;
+                    HRESULT hr = this->renderClient->GetBuffer(chunkSize, &data);
+                    if (FAILED(hr)) {
+                        LogError("Step 2.5 GetBuffer failed: " + HresultToString(hr));
+                        return OutputState::FormatError;
+                    }
+                    size_t bytesToCopy = (size_t)chunkSize * bytesPerFrame;
+                    memcpy(data, this->pausedUnplayedBuffer.data() + (offset * bytesPerFrame), bytesToCopy);
+
+                    this->recentOutputBuffer.insert(this->recentOutputBuffer.end(), (const uint8_t*)data, (const uint8_t*)data + bytesToCopy);
+                    if (this->maxRecentBytes > 0 && this->recentOutputBuffer.size() > this->maxRecentBytes) {
+                        size_t excessFrames = (this->recentOutputBuffer.size() - this->maxRecentBytes) / bytesPerFrame;
+                        size_t excessBytes = excessFrames * bytesPerFrame;
+                        if (excessBytes > 0) {
+                            this->recentOutputBuffer.erase(this->recentOutputBuffer.begin(), this->recentOutputBuffer.begin() + excessBytes);
+                        }
+                    }
+
+                    this->renderClient->ReleaseBuffer(chunkSize, 0);
+
+                    offset += chunkSize;
                 }
-
-                this->renderClient->ReleaseBuffer(chunkSize, 0);
-
-                offset += chunkSize;
             }
 
             if (offset >= totalUnplayedFrames) {
@@ -741,38 +850,34 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
         }
     }
 
-    // Step 3: Loop and process chunks paced by hardware DAC
-    UINT32 offsetFrames = 0;
-    while (offsetFrames < framesToWrite) {
-        UINT32 chunkSize = framesToWrite - offsetFrames;
-        if (chunkSize > (UINT32)activeBlockSize) chunkSize = (UINT32)activeBlockSize;
+    // Step 3: Write audio paced by hardware DAC
+    if (this->hAudioEvent) {
+        // Event-driven mode: buffer incoming audio in stagingBuffer and write in packets of outputBufferFrames
+        size_t newSamples = (size_t)framesToWrite * currentChannels;
+        this->stagingBuffer.insert(this->stagingBuffer.end(), src, src + newSamples);
 
-        // Block thread until DAC has space for chunkSize frames
-        while (true) {
-            UINT32 frameOffset = 0;
-            if (this->audioClient->GetCurrentPadding(&frameOffset) != S_OK) {
-                return OutputState::FormatError;
-            }
-            UINT32 availableFrames = (this->outputBufferFrames - frameOffset);
-            if (availableFrames >= chunkSize) {
+        size_t availableFrames = this->stagingBuffer.size() / currentChannels;
+        while (availableFrames >= this->outputBufferFrames && this->state == StatePlaying) {
+            DWORD waitRes = WaitForSingleObject(this->hAudioEvent, 200);
+            if (waitRes != WAIT_OBJECT_0 || this->state != StatePlaying) {
                 break;
             }
-            if (this->hAudioEvent) {
-                WaitForSingleObject(this->hAudioEvent, 20);
-            } else {
-                Sleep(1);
+
+            BYTE *data = nullptr;
+            HRESULT hr = this->renderClient->GetBuffer(this->outputBufferFrames, &data);
+            if (FAILED(hr)) {
+                LogError("Event-driven GetBuffer failed: " + HresultToString(hr));
+                return OutputState::FormatError;
             }
-        }
 
-        float* chunkSrc = src + (offsetFrames * currentChannels);
-        UINT32 chunkSamples = chunkSize * currentChannels;
+            float* chunkSrc = this->stagingBuffer.data();
+            UINT32 chunkSize = this->outputBufferFrames;
+            UINT32 chunkSamples = chunkSize * currentChannels;
 
-        if (vstEnabled && this->vstChain) {
-            this->vstChain->Process(chunkSrc, chunkSize, currentChannels, 0); // targetBlockSize=0 disables internal chunking
-        }
+            if (vstEnabled && this->vstChain) {
+                this->vstChain->Process(chunkSrc, chunkSize, currentChannels, 0);
+            }
 
-        BYTE *data = nullptr;
-        if (this->renderClient->GetBuffer(chunkSize, &data) == S_OK) {
             float vol = (float)this->volume * this->headroomMultiplier;
 
             if (this->targetFormatType == FormatFloat32) {
@@ -827,13 +932,117 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
             }
 
             this->renderClient->ReleaseBuffer(chunkSize, 0);
-        }
-        
-        offsetFrames += chunkSize;
-    }
 
-    provider->OnBufferProcessed(buffer);
-    return OutputState::BufferWritten;
+            this->stagingBuffer.erase(this->stagingBuffer.begin(), this->stagingBuffer.begin() + chunkSamples);
+            availableFrames -= chunkSize;
+        }
+
+        if (this->state != StatePlaying) {
+            return OutputState::InvalidState;
+        }
+
+        provider->OnBufferProcessed(buffer);
+        return OutputState::BufferWritten;
+    }
+    else {
+        // Polling mode: Loop and process chunks paced by hardware DAC
+        UINT32 offsetFrames = 0;
+        while (offsetFrames < framesToWrite && this->state == StatePlaying) {
+            UINT32 chunkSize = framesToWrite - offsetFrames;
+            if (chunkSize > (UINT32)activeBlockSize) chunkSize = (UINT32)activeBlockSize;
+
+            // Block thread until DAC has space for chunkSize frames
+            while (this->state == StatePlaying) {
+                UINT32 frameOffset = 0;
+                if (this->audioClient->GetCurrentPadding(&frameOffset) != S_OK) {
+                    return OutputState::FormatError;
+                }
+                UINT32 availableFrames = (this->outputBufferFrames - frameOffset);
+                if (availableFrames >= chunkSize) {
+                    break;
+                }
+                Sleep(1);
+            }
+
+            if (this->state != StatePlaying) {
+                break;
+            }
+
+            float* chunkSrc = src + (offsetFrames * currentChannels);
+            UINT32 chunkSamples = chunkSize * currentChannels;
+
+            if (vstEnabled && this->vstChain) {
+                this->vstChain->Process(chunkSrc, chunkSize, currentChannels, 0); // targetBlockSize=0 disables internal chunking
+            }
+
+            BYTE *data = nullptr;
+            if (this->renderClient->GetBuffer(chunkSize, &data) == S_OK) {
+                float vol = (float)this->volume * this->headroomMultiplier;
+
+                if (this->targetFormatType == FormatFloat32) {
+                    float* dst = (float*) data;
+                    for (UINT32 i = 0; i < chunkSamples; ++i) dst[i] = chunkSrc[i] * vol;
+                }
+                else if (this->targetFormatType == FormatPCM32) {
+                    int32_t* dst = (int32_t*) data;
+                    for (UINT32 i = 0; i < chunkSamples; ++i) {
+                        double s = (double)chunkSrc[i] * (double)vol;
+                        if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
+                        dst[i] = (int32_t)(s * 2147483647.0);
+                    }
+                }
+                else if (this->targetFormatType == FormatPCM24In32) {
+                    int32_t* dst = (int32_t*) data;
+                    for (UINT32 i = 0; i < chunkSamples; ++i) {
+                        double s = (double)chunkSrc[i] * (double)vol;
+                        if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
+                        dst[i] = ((int32_t)(s * 8388607.0)) << 8;
+                    }
+                }
+                else if (this->targetFormatType == FormatPCM24Packed) {
+                    uint8_t* dst = (uint8_t*) data;
+                    for (UINT32 i = 0; i < chunkSamples; ++i) {
+                        double s = (double)chunkSrc[i] * (double)vol;
+                        if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
+                        int32_t val = (int32_t)(s * 8388607.0);
+                        dst[3 * i] = val & 0xFF;
+                        dst[3 * i + 1] = (val >> 8) & 0xFF;
+                        dst[3 * i + 2] = (val >> 16) & 0xFF;
+                    }
+                }
+                else if (this->targetFormatType == FormatPCM16) {
+                    int16_t* dst = (int16_t*) data;
+                    for (UINT32 i = 0; i < chunkSamples; ++i) {
+                        double s = (double)chunkSrc[i] * (double)vol;
+                        if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
+                        dst[i] = (int16_t)(s * 32767.0);
+                    }
+                }
+
+                size_t bytesPerFrame = this->waveFormat.Format.nBlockAlign;
+                size_t bytesWritten = (size_t)chunkSize * bytesPerFrame;
+                this->recentOutputBuffer.insert(this->recentOutputBuffer.end(), (const uint8_t*)data, (const uint8_t*)data + bytesWritten);
+                if (this->maxRecentBytes > 0 && this->recentOutputBuffer.size() > this->maxRecentBytes && bytesPerFrame > 0) {
+                    size_t excessFrames = (this->recentOutputBuffer.size() - this->maxRecentBytes) / bytesPerFrame;
+                    size_t excessBytes = excessFrames * bytesPerFrame;
+                    if (excessBytes > 0) {
+                        this->recentOutputBuffer.erase(this->recentOutputBuffer.begin(), this->recentOutputBuffer.begin() + excessBytes);
+                    }
+                }
+
+                this->renderClient->ReleaseBuffer(chunkSize, 0);
+            }
+            
+            offsetFrames += chunkSize;
+        }
+
+        if (offsetFrames < framesToWrite) {
+            return OutputState::InvalidState;
+        }
+
+        provider->OnBufferProcessed(buffer);
+        return OutputState::BufferWritten;
+    }
 }
 
 void WasapiExclusiveOut::Reset() {
@@ -843,6 +1052,7 @@ void WasapiExclusiveOut::Reset() {
         soxr_delete((soxr_t)this->resampler);
         this->resampler = nullptr;
     }
+    this->stagingBuffer.clear();
     this->resampleBuffer.clear();
     this->resampleFifo.clear();
     this->vstBlockBuffer.clear();
@@ -1088,8 +1298,8 @@ bool WasapiExclusiveOut::InitializeAudioClient() {
 }
 
 HRESULT WasapiExclusiveOut::InitializeAudioClientWithEvent(
-    REFERENCE_TIME bufferDuration,
-    REFERENCE_TIME periodicity,
+    REFERENCE_TIME duration,
+    DWORD targetRate,
     WAVEFORMATEX* format) 
 {
     if (this->hAudioEvent) {
@@ -1097,45 +1307,129 @@ HRESULT WasapiExclusiveOut::InitializeAudioClientWithEvent(
         this->hAudioEvent = nullptr;
     }
 
-    // Attempt Event-driven WASAPI initialization
-    HRESULT hr = this->audioClient->Initialize(
+    if (!this->device) {
+        return E_POINTER;
+    }
+
+    if (this->audioClient) {
+        this->audioClient->Release();
+        this->audioClient = nullptr;
+    }
+
+    HRESULT hr = this->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&this->audioClient);
+    if (FAILED(hr)) {
+        LogWarning("[Init] IAudioClient activation failed: " + HresultToString(hr));
+        return hr;
+    }
+
+    // In Exclusive Mode with EVENTCALLBACK, bufferDuration and periodicity must match
+    hr = this->audioClient->Initialize(
         AUDCLNT_SHAREMODE_EXCLUSIVE,
         AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+        duration,
+        duration,
+        format,
+        NULL
+    );
+
+    if (hr == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
+        UINT32 alignedFrames = 0;
+        HRESULT alignHr = this->audioClient->GetBufferSize(&alignedFrames);
+        if (SUCCEEDED(alignHr) && alignedFrames > 0 && targetRate > 0) {
+            REFERENCE_TIME alignedDuration = (REFERENCE_TIME)((10000000.0 * alignedFrames / targetRate) + 0.5);
+            LogDebug("[Init] Buffer size not aligned. Aligned frames: " + std::to_string(alignedFrames) + 
+                     ", Aligned duration: " + FormatHns(alignedDuration));
+
+            this->audioClient->Release();
+            this->audioClient = nullptr;
+
+            hr = this->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&this->audioClient);
+            if (SUCCEEDED(hr)) {
+                hr = this->audioClient->Initialize(
+                    AUDCLNT_SHAREMODE_EXCLUSIVE,
+                    AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                    alignedDuration,
+                    alignedDuration,
+                    format,
+                    NULL
+                );
+            }
+        }
+    }
+
+    if (FAILED(hr)) {
+        if (this->audioClient) {
+            this->audioClient->Release();
+            this->audioClient = nullptr;
+        }
+        return hr;
+    }
+
+    this->hAudioEvent = CreateEventEx(NULL, NULL, 0, EVENT_MODIFY_STATE | SYNCHRONIZE);
+    if (!this->hAudioEvent) {
+        HRESULT errHr = HRESULT_FROM_WIN32(GetLastError());
+        LogError("[Init] CreateEventEx failed: " + HresultToString(errHr));
+        this->audioClient->Release();
+        this->audioClient = nullptr;
+        return errHr;
+    }
+
+    hr = this->audioClient->SetEventHandle(this->hAudioEvent);
+    if (FAILED(hr)) {
+        LogError("[Init] SetEventHandle failed: " + HresultToString(hr));
+        CloseHandle(this->hAudioEvent);
+        this->hAudioEvent = nullptr;
+        this->audioClient->Release();
+        this->audioClient = nullptr;
+        return hr;
+    }
+
+    LogInfo("[Init] Event-driven WASAPI Exclusive initialized successfully");
+    return S_OK;
+}
+
+HRESULT WasapiExclusiveOut::InitializeAudioClientPolling(
+    REFERENCE_TIME bufferDuration,
+    REFERENCE_TIME periodicity,
+    WAVEFORMATEX* format)
+{
+    if (this->hAudioEvent) {
+        CloseHandle(this->hAudioEvent);
+        this->hAudioEvent = nullptr;
+    }
+
+    if (!this->device) {
+        return E_POINTER;
+    }
+
+    if (this->audioClient) {
+        this->audioClient->Release();
+        this->audioClient = nullptr;
+    }
+
+    HRESULT hr = this->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&this->audioClient);
+    if (FAILED(hr)) {
+        LogWarning("[Init] IAudioClient activation failed: " + HresultToString(hr));
+        return hr;
+    }
+
+    hr = this->audioClient->Initialize(
+        AUDCLNT_SHAREMODE_EXCLUSIVE,
+        0,
         bufferDuration,
         periodicity,
         format,
         NULL
     );
 
-    if (hr == S_OK) {
-        this->hAudioEvent = CreateEventEx(NULL, NULL, 0, EVENT_MODIFY_STATE | SYNCHRONIZE);
-        if (this->hAudioEvent) {
-            HRESULT evtHr = this->audioClient->SetEventHandle(this->hAudioEvent);
-            if (evtHr == S_OK) {
-                LogInfo("[Init] Event-driven WASAPI Exclusive initialized successfully");
-                return S_OK;
-            }
-            LogWarning("[Init] SetEventHandle failed: " + HresultToString(evtHr));
-            CloseHandle(this->hAudioEvent);
-            this->hAudioEvent = nullptr;
-        }
+    if (FAILED(hr)) {
+        this->audioClient->Release();
+        this->audioClient = nullptr;
+        return hr;
     }
 
-    // Fallback: Polling mode initialization
-    if (hr != AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
-        hr = this->audioClient->Initialize(
-            AUDCLNT_SHAREMODE_EXCLUSIVE,
-            0,
-            bufferDuration,
-            periodicity,
-            format,
-            NULL
-        );
-        if (hr == S_OK) {
-            LogInfo("[Init] Polling WASAPI Exclusive initialized successfully");
-        }
-    }
-    return hr;
+    LogInfo("[Init] Polling WASAPI Exclusive initialized successfully");
+    return S_OK;
 }
 
 bool WasapiExclusiveOut::CheckPreferencesChanged() {
@@ -1295,11 +1589,23 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
 
     double bufferLengthSeconds = ::prefs->GetDouble(PREF_BUFFER_LENGTH_SECONDS, 1.0);
     REFERENCE_TIME preferredDuration = REFERENCE_TIME (1000.0 * 1000.0 * 10.0 * bufferLengthSeconds);
+    if (preferredDuration > 2000000) {
+        preferredDuration = 2000000;
+    }
+    if (preferredDuration < defaultPeriod) {
+        preferredDuration = defaultPeriod;
+    }
 
-    std::vector<REFERENCE_TIME> periodicityCandidates;
-    periodicityCandidates.push_back(defaultPeriod);
-    if (minimumPeriod != defaultPeriod) {
-        periodicityCandidates.push_back(minimumPeriod);
+    std::vector<REFERENCE_TIME> durationCandidates;
+    durationCandidates.push_back(preferredDuration);
+    for (int mult : {16, 8, 4, 2, 1}) {
+        REFERENCE_TIME d = defaultPeriod * mult;
+        if (d <= 2000000 && std::find(durationCandidates.begin(), durationCandidates.end(), d) == durationCandidates.end()) {
+            durationCandidates.push_back(d);
+        }
+    }
+    if (minimumPeriod != defaultPeriod && std::find(durationCandidates.begin(), durationCandidates.end(), minimumPeriod) == durationCandidates.end()) {
+        durationCandidates.push_back(minimumPeriod);
     }
 
     // Determine target sample rates to try
@@ -1375,31 +1681,30 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
         this->targetFormatType = cachedFormatType;
         this->configuredChannels = cachedConfiguredChannels;
 
-        for (REFERENCE_TIME periodicity : periodicityCandidates) {
-            std::vector<REFERENCE_TIME> bufferCandidates;
-            bufferCandidates.push_back(preferredDuration);
-            for (int mult : {16, 8, 4, 2}) {
-                REFERENCE_TIME d = defaultPeriod * mult;
-                if (d < preferredDuration && d >= periodicity) {
-                    bufferCandidates.push_back(d);
-                }
-            }
-            if (periodicity < preferredDuration) {
-                if (std::find(bufferCandidates.begin(), bufferCandidates.end(), periodicity) == bufferCandidates.end()) {
-                    bufferCandidates.push_back(periodicity);
-                }
-            }
+        // Try Event-driven mode first across duration candidates
+        for (REFERENCE_TIME dur : durationCandidates) {
+            result = this->InitializeAudioClientWithEvent(
+                dur,
+                cachedConfiguredRate,
+                (WAVEFORMATEX *) &this->waveFormat
+            );
 
-            for (REFERENCE_TIME bufferDuration : bufferCandidates) {
-                if (!this->audioClient) {
-                    if (this->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&this->audioClient) != S_OK) {
-                        continue;
-                    }
-                }
+            if (result == S_OK) {
+                initialized = true;
+                this->configuredSampleRate = cachedConfiguredRate;
+                rateChanged = false; // Same configured rate, no clock change
+                LogInfo("[Init] Quick initialization succeeded (Event-driven): " + std::to_string(this->configuredSampleRate) + 
+                        " Hz, " + FormatTypeName(this->targetFormatType) + ", " + std::to_string(this->configuredChannels) + " ch");
+                break;
+            }
+        }
 
-                result = this->InitializeAudioClientWithEvent(
-                    bufferDuration,
-                    periodicity,
+        // Fallback to polling mode if event mode failed for all duration candidates
+        if (!initialized) {
+            for (REFERENCE_TIME dur : durationCandidates) {
+                result = this->InitializeAudioClientPolling(
+                    dur,
+                    defaultPeriod,
                     (WAVEFORMATEX *) &this->waveFormat
                 );
 
@@ -1407,44 +1712,10 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
                     initialized = true;
                     this->configuredSampleRate = cachedConfiguredRate;
                     rateChanged = false; // Same configured rate, no clock change
-                    LogInfo("[Init] Quick initialization succeeded: " + std::to_string(this->configuredSampleRate) + 
+                    LogInfo("[Init] Quick initialization succeeded (Polling): " + std::to_string(this->configuredSampleRate) + 
                             " Hz, " + FormatTypeName(this->targetFormatType) + ", " + std::to_string(this->configuredChannels) + " ch");
                     break;
                 }
-
-                if (result == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
-                    UINT32 alignedFrames = 0;
-                    if (this->audioClient->GetBufferSize(&alignedFrames) == S_OK) {
-                        REFERENCE_TIME alignedDuration = (REFERENCE_TIME)((10000000.0 * alignedFrames / cachedWf.Format.nSamplesPerSec) + 0.5);
-                        
-                        this->audioClient->Release();
-                        this->audioClient = nullptr;
-                        
-                        if (this->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&this->audioClient) == S_OK) {
-                            result = this->InitializeAudioClientWithEvent(
-                                alignedDuration,
-                                periodicity,
-                                (WAVEFORMATEX *) &this->waveFormat
-                            );
-                            if (result == S_OK) {
-                                initialized = true;
-                                this->configuredSampleRate = cachedConfiguredRate;
-                                rateChanged = false; // Same configured rate, no clock change
-                                LogInfo("[Init] Quick initialization succeeded (aligned): " + std::to_string(this->configuredSampleRate) +
-                                        " Hz, " + FormatTypeName(this->targetFormatType) + ", " + std::to_string(this->configuredChannels) + " ch");
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                if (this->audioClient) {
-                    this->audioClient->Release();
-                    this->audioClient = nullptr;
-                }
-            }
-            if (initialized) {
-                break;
             }
         }
 
@@ -1496,7 +1767,7 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
                         if (this->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&testClient) == S_OK) {
                             HRESULT initHr = testClient->Initialize(
                                 AUDCLNT_SHAREMODE_EXCLUSIVE,
-                                0,
+                                AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
                                 defaultPeriod,
                                 defaultPeriod,
                                 (WAVEFORMATEX*)&wf,
@@ -1513,13 +1784,30 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
                                     if (this->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&testClient) == S_OK) {
                                         initHr = testClient->Initialize(
                                             AUDCLNT_SHAREMODE_EXCLUSIVE,
-                                            0,
+                                            AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
                                             alignedDuration,
-                                            defaultPeriod,
+                                            alignedDuration,
                                             (WAVEFORMATEX*)&wf,
                                             NULL
                                         );
                                     }
+                                }
+                            }
+
+                            if (FAILED(initHr)) {
+                                if (testClient) {
+                                    testClient->Release();
+                                    testClient = nullptr;
+                                }
+                                if (this->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&testClient) == S_OK) {
+                                    initHr = testClient->Initialize(
+                                        AUDCLNT_SHAREMODE_EXCLUSIVE,
+                                        0,
+                                        defaultPeriod,
+                                        defaultPeriod,
+                                        (WAVEFORMATEX*)&wf,
+                                        NULL
+                                    );
                                 }
                             }
 
@@ -1549,96 +1837,39 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
             }
 
             if (formatFoundForRate && selectedTarget) {
-                REFERENCE_TIME duration = preferredDuration;
-                if (duration > 2000000) {
-                    duration = 2000000;
-                }
-                if (duration < defaultPeriod) {
-                    duration = defaultPeriod;
-                }
+                // Try Event-driven mode first across duration candidates
+                for (REFERENCE_TIME dur : durationCandidates) {
+                    result = this->InitializeAudioClientWithEvent(
+                        dur,
+                        targetRate,
+                        (WAVEFORMATEX *) &wf
+                    );
 
-                // Search for compatible buffer durations and periodicity intervals.
-                // We use multiples of defaultPeriod to ensure synchronization with the driver's
-                // timing loop, which prevents sample rate mismatch stuttering or click/pop issues.
-                for (REFERENCE_TIME periodicity : periodicityCandidates) {
-                    std::vector<REFERENCE_TIME> bufferCandidates;
-                    bufferCandidates.push_back(duration);
-                    for (int mult : {16, 8, 4, 2}) {
-                        REFERENCE_TIME d = defaultPeriod * mult;
-                        if (d < duration && d >= periodicity) {
-                            bufferCandidates.push_back(d);
-                        }
+                    if (result == S_OK) {
+                        initialized = true;
+                        this->configuredSampleRate = targetRate;
+                        LogInfo("[Init] IAudioClient initialized (Event-driven): " + std::to_string(targetRate) + " Hz, " +
+                                std::string(selectedTarget->name) + " | Buffer: " + FormatHns(dur));
+                        break;
                     }
-                    if (periodicity < duration) {
-                        if (std::find(bufferCandidates.begin(), bufferCandidates.end(), periodicity) == bufferCandidates.end()) {
-                            bufferCandidates.push_back(periodicity);
-                        }
-                    }
+                }
 
-                    for (REFERENCE_TIME bufferDuration : bufferCandidates) {
-                        if (!this->audioClient) {
-                            if (this->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&this->audioClient) != S_OK) {
-                                LogError("[Init] Failed to re-activate audioClient during candidate loop");
-                                continue;
-                            }
-                        }
-
-                        result = this->InitializeAudioClientWithEvent(
-                            bufferDuration,
-                            periodicity,
+                // If Event-driven failed for all candidates, fall back to Polling mode
+                if (!initialized) {
+                    for (REFERENCE_TIME dur : durationCandidates) {
+                        result = this->InitializeAudioClientPolling(
+                            dur,
+                            defaultPeriod,
                             (WAVEFORMATEX *) &wf
                         );
-                        LogDebug("Initialize with bufferDuration " + std::to_string(bufferDuration) + 
-                                 " and periodicity " + std::to_string(periodicity) + 
-                                 " at sample rate " + std::to_string(targetRate) + 
-                                 " returned HRESULT=" + HresultToString(result));
 
                         if (result == S_OK) {
                             initialized = true;
                             this->configuredSampleRate = targetRate;
-                            LogInfo("[Init] IAudioClient initialized: " + std::to_string(targetRate) + " Hz, " +
-                                    std::string(selectedTarget->name) + " | Buffer: " + FormatHns(bufferDuration) + 
-                                    ", Period: " + FormatHns(periodicity));
+                            LogInfo("[Init] IAudioClient initialized (Polling): " + std::to_string(targetRate) + " Hz, " +
+                                    std::string(selectedTarget->name) + " | Buffer: " + FormatHns(dur) + ", Period: " + FormatHns(defaultPeriod));
                             break;
                         }
-
-                        if (result == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
-                            UINT32 alignedFrames = 0;
-                            if (this->audioClient->GetBufferSize(&alignedFrames) == S_OK) {
-                                REFERENCE_TIME alignedDuration = (REFERENCE_TIME)((10000000.0 * alignedFrames / targetRate) + 0.5);
-                                
-                                this->audioClient->Release();
-                                this->audioClient = nullptr;
-                                
-                                if (this->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&this->audioClient) == S_OK) {
-                                    result = this->InitializeAudioClientWithEvent(
-                                        alignedDuration,
-                                        periodicity,
-                                        (WAVEFORMATEX *) &wf
-                                    );
-                                    LogDebug("Re-Initialize with aligned duration " + std::to_string(alignedDuration) + 
-                                             " and periodicity " + std::to_string(periodicity) +
-                                             " returned HRESULT=" + HresultToString(result));
-                                    if (result == S_OK) {
-                                        initialized = true;
-                                        this->configuredSampleRate = targetRate;
-                                        LogInfo("[Init] IAudioClient initialized (aligned): " + std::to_string(targetRate) + " Hz, " +
-                                                std::string(selectedTarget->name) + " | Buffer: " + FormatHns(alignedDuration) + 
-                                                " (" + std::to_string(alignedFrames) + " frames), Period: " + FormatHns(periodicity));
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-
-                        if (this->audioClient) {
-                            this->audioClient->Release();
-                            this->audioClient = nullptr;
-                        }
-                    }
-
-                    if (initialized) {
-                        break;
                     }
                 }
             }
@@ -1658,6 +1889,7 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
     if (rateChanged || cachedInputRate != (int)buffer->SampleRate() || cachedFormatType != this->targetFormatType || cachedConfiguredChannels != this->configuredChannels) {
         this->pausedUnplayedBuffer.clear();
         this->recentOutputBuffer.clear();
+        this->stagingBuffer.clear();
     }
 
     if ((result = this->audioClient->GetBufferSize(&this->outputBufferFrames)) != S_OK) {

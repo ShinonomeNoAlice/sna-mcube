@@ -95,7 +95,8 @@ class WasapiExclusiveOut : public IOutput {
         bool Configure(IBuffer *buffer);
         bool CheckPreferencesChanged();
         bool InitializeAudioClient();
-        HRESULT InitializeAudioClientWithEvent(REFERENCE_TIME bufferDuration, REFERENCE_TIME periodicity, WAVEFORMATEX* format);
+        HRESULT InitializeAudioClientWithEvent(REFERENCE_TIME duration, DWORD targetRate, WAVEFORMATEX* format);
+        HRESULT InitializeAudioClientPolling(REFERENCE_TIME bufferDuration, REFERENCE_TIME periodicity, WAVEFORMATEX* format);
         void Reset();
         IMMDevice* GetPreferredDevice();
 
@@ -129,6 +130,7 @@ class WasapiExclusiveOut : public IOutput {
         void* resampler;
         std::vector<float> resampleBuffer;
         std::vector<float> resampleFifo;
+        std::vector<float> stagingBuffer;
         std::vector<float> vstBlockBuffer;
         std::vector<float> stereoBuffer;
         std::vector<uint8_t> recentOutputBuffer;
