@@ -12,6 +12,7 @@
 #include <thread>
 #include <mutex>
 #include <algorithm>
+#include <chrono>
 #include <Windows.h>
 
 #include "public.sdk/source/vst/hosting/module.h"
@@ -24,32 +25,26 @@
 #include "pluginterfaces/vst/ivstmessage.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
 
-#include <condition_variable>
-#include <atomic>
-
-using namespace Steinberg;
-using namespace Steinberg::Vst;
-
-#include <musikcore/sdk/IPreferences.h>
+#include "PresetManager.h"
 
 void LogInfo(const std::string& message);
 void LogWarning(const std::string& message);
 void LogError(const std::string& message);
 void LogDebug(const std::string& message);
 
-extern musik::core::sdk::IPreferences* prefs;
-
 class VstChain;
 
-struct SampleRateChangeRequest {
-    double sampleRate;
-    int blockSize;
-    HANDLE completionEvent;
+struct PluginTelemetry {
+    std::atomic<float> peakDb{-100.0f};
+    std::atomic<float> rmsDb{-100.0f};
+    std::atomic<float> truePeakIspDb{-100.0f};
+    std::atomic<float> peakHoldDb{-100.0f};
+    std::chrono::steady_clock::time_point peakHoldTime{std::chrono::steady_clock::now()};
 };
 
 class VstPlugin {
 public:
-    VstPlugin(const std::string& path, const std::string& presetPath, bool showUi, int orderIndex, const std::string& customTitle, VstChain* chain);
+    VstPlugin(const PluginPresetConfig& config, int orderIndex, VstChain* chain);
     ~VstPlugin();
 
     bool Load(bool autoFocus = false);
@@ -58,33 +53,42 @@ public:
     void Process(float** inputs, float** outputs, int numSamples, int numChannels);
     void SetSampleRateAndBlockSize(double sampleRate, int blockSize);
     void Reset();
-    
+
     void CheckUiState(bool showUi, bool autoFocus = false);
     void OnParameterEdit(Steinberg::Vst::ParamID id, Steinberg::Vst::ParamValue value);
 
-    bool IsBypassed() const { return isBypassed; }
-    void SetBypassed(bool b) { isBypassed = b; }
+    bool IsBypassed() const { return isBypassed.load(); }
+    void SetBypassed(bool b);
+    void ToggleBypass();
+
     bool IsAutoloadEnabled() const { return autoloadEnabled; }
     void SetAutoloadEnabled(bool b) { autoloadEnabled = b; }
+
     bool GetShowUi() const { return showUi; }
-    void SetShowUi(bool show) { showUi = show; }
+    void SetShowUi(bool show);
+    void ToggleUi();
+
     bool GetAutoFocus() const { return autoFocus; }
     HWND GetHwnd() const { return hwnd; }
     VstChain* GetChain() const { return chain; }
     std::string GetPath() const { return dllPath; }
     std::string GetPresetPath() const { return presetPath; }
-    void SetPresetPath(const std::string& path) { presetPath = path; }
-    void SetLoadedPresetPath(const std::string& path) { loadedPresetPath = path; }
+    std::string GetWindowTitle() const { return customTitle.empty() ? vstName : customTitle; }
     int GetOrderIndex() const { return orderIndex; }
+    void SetOrderIndex(int idx) { orderIndex = idx; }
+
     void SavePreset(const std::string& path);
     void LoadPreset(const std::string& path);
 
+    const PluginTelemetry& GetTelemetry() const { return telemetry; }
+
 private:
     void SetupProcessing();
+    void UpdateTelemetry(float** outputs, int numSamples, int numChannels);
 
     std::string dllPath;
     std::string presetPath;
-    bool showUiDesired;
+    bool showUiDesired = false;
     bool showUi = false;
     bool autoFocus = false;
 
@@ -93,69 +97,77 @@ private:
     Steinberg::IPtr<Steinberg::Vst::IAudioProcessor> processor;
     Steinberg::IPtr<Steinberg::Vst::IEditController> controller;
     Steinberg::IPtr<Steinberg::IPlugView> view;
-    
+
     HWND hwnd = nullptr;
     bool viewAttached = false;
     bool inResize = false;
     std::atomic<bool> isAttachingView{false};
-    
+
     int initialWidth = 0;
     int initialHeight = 0;
     double initialAspectRatio = 1.0;
     bool isResizableByHost = false;
     friend class PlugFrameHelper;
-    
+
     double currentSampleRate = 0.0;
     int currentBlockSize = 0;
-    int64_t totalSamplesProcessed = 0; // Monotonic sample counter for VST ProcessContext
-    int64_t streamStartSystemTime = 0; // High-precision anchor timestamp (ns) for deterministic systemTime
-    
+    int64_t totalSamplesProcessed = 0;
+    int64_t streamStartSystemTime = 0;
+
     std::mutex paramMutex;
     struct ParamChange {
         Steinberg::Vst::ParamID id;
         Steinberg::Vst::ParamValue value;
     };
     std::vector<ParamChange> pendingParamChanges;
-    
+
     std::mutex outputParamMutex;
     std::map<Steinberg::Vst::ParamID, Steinberg::Vst::ParamValue> latestOutputParams;
-    
+
     int orderIndex = 0;
     std::string customTitle;
     std::string vstName;
     VstChain* chain = nullptr;
     std::string loadedPresetPath;
     Steinberg::FUID effectId;
-    bool isBypassed = false;
+    std::atomic<bool> isBypassed{false};
     bool autoloadEnabled = true;
-    
+
+    PluginTelemetry telemetry;
+
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
 };
 
 class VstChain {
 public:
-    VstChain(const std::string& tomlConfigPath);
+    VstChain();
     ~VstChain();
-    
-    void SavePluginState(VstPlugin* plugin);
-    void UpdatePluginShowUi(VstPlugin* plugin, bool showUi);
-    std::string GetConfigPath() const { return configPath; }
 
+    void LoadPreset(const RackPreset& preset);
     void Process(float* interleavedBuffer, int numSamples, int numChannels, int targetBlockSize = 0);
     void SetSampleRateAndBlockSize(double sampleRate, int blockSize);
     void Reset();
+
+    void SwapPlugins(size_t i, size_t j);
+    void ToggleBypass(size_t i);
+    void ToggleUi(size_t i);
+
     double GetCurrentSampleRate() const { return currentSampleRate; }
     int GetCurrentBlockSize() const { return currentBlockSize; }
+    size_t GetPluginCount() const;
+    VstPlugin* GetPlugin(size_t index);
+    std::string GetCurrentPresetName() const { return currentPresetName; }
+
+    HWND GetMsgHwnd() const { return msgHwnd; }
 
 private:
-    void ReloadConfig();
     void WatchThread();
 
-    std::string configPath;
+    std::string currentPresetName;
     std::vector<std::unique_ptr<VstPlugin>> plugins;
-    
+
     double currentSampleRate = 44100.0;
-    int currentBlockSize = 512;
+    int currentBlockSize = 1024;
 
     std::mutex chainMutex;
     std::thread hostThread;
@@ -165,7 +177,6 @@ private:
 
     static LRESULT CALLBACK ChainWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
 
-    // Planar buffers for VST processing
     std::vector<std::vector<float>> planarChannels;
     std::vector<float*> planarChannelPointers;
 };

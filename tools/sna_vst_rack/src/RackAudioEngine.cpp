@@ -1,0 +1,646 @@
+#include "RackAudioEngine.h"
+#include "PresetManager.h"
+#include <iostream>
+#include <cmath>
+#include <Functiondiscoverykeys_devpkey.h>
+
+#ifndef AUDCLNT_STREAMFLAGS_EVENTCALLBACK
+#define AUDCLNT_STREAMFLAGS_EVENTCALLBACK 0x00040000
+#endif
+
+#define REFTIMES_PER_SEC 10000000
+#define REFTIMES_PER_MILLISEC 10000
+
+static const GUID KSDATAFORMAT_SUBTYPE_IEEE_FLOAT_GUID = 
+    { 0x00000003, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
+static const GUID KSDATAFORMAT_SUBTYPE_PCM_GUID = 
+    { 0x00000001, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
+
+static std::wstring utf8ToUtf16(const std::string& utf8str) {
+    if (utf8str.empty()) return std::wstring();
+    int size = MultiByteToWideChar(CP_UTF8, 0, &utf8str[0], (int)utf8str.size(), NULL, 0);
+    std::wstring utf16str(size, 0);
+    MultiByteToWideChar(CP_UTF8, 0, &utf8str[0], (int)utf8str.size(), &utf16str[0], size);
+    return utf16str;
+}
+
+RackAudioEngine& RackAudioEngine::Instance() {
+    static RackAudioEngine sInstance;
+    return sInstance;
+}
+
+RackAudioEngine::RackAudioEngine() {
+    vstChain = std::make_unique<VstChain>();
+}
+
+RackAudioEngine::~RackAudioEngine() {
+    Stop();
+}
+
+bool RackAudioEngine::InitSharedMemory() {
+    if (shmHeader && hMapFile) return true;
+
+    hMapFile = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, sna::ipc::SHM_MAP_NAME);
+    bool newlyCreated = false;
+    if (!hMapFile) {
+        hMapFile = CreateFileMappingW(
+            INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
+            static_cast<DWORD>(sna::ipc::SHM_TOTAL_SIZE), sna::ipc::SHM_MAP_NAME);
+        newlyCreated = true;
+    }
+    if (!hMapFile) return false;
+
+    void* view = MapViewOfFile(hMapFile, FILE_MAP_ALL_ACCESS, 0, 0, sna::ipc::SHM_TOTAL_SIZE);
+    if (!view) {
+        CloseHandle(hMapFile);
+        hMapFile = nullptr;
+        return false;
+    }
+
+    shmHeader = reinterpret_cast<sna::ipc::SnaAudioHeader*>(view);
+    if (newlyCreated || shmHeader->magic != sna::ipc::SHM_MAGIC) {
+        memset(view, 0, sna::ipc::SHM_TOTAL_SIZE);
+        shmHeader->magic = sna::ipc::SHM_MAGIC;
+        shmHeader->version = sna::ipc::SHM_VERSION;
+        shmHeader->ringBufferFrames = sna::ipc::SHM_RING_BUFFER_FRAMES;
+        shmHeader->ringChannels = sna::ipc::SHM_CHANNELS;
+        shmHeader->inputSampleRate = 44100;
+        shmHeader->inputChannels = 2;
+        shmHeader->writeCursor.store(0, std::memory_order_relaxed);
+        shmHeader->readCursor.store(0, std::memory_order_relaxed);
+    }
+
+    shmHeader->rackRunning.store(1, std::memory_order_release);
+    shmHeader->dacSampleRate = configuredDacRate;
+
+    if (!hAudioReady) {
+        hAudioReady = CreateEventW(nullptr, FALSE, FALSE, sna::ipc::SHM_EVENT_AUDIO_READY);
+    }
+    if (!hBufferNeeded) {
+        hBufferNeeded = CreateEventW(nullptr, FALSE, FALSE, sna::ipc::SHM_EVENT_BUFFER_NEEDED);
+    }
+
+    return true;
+}
+
+void RackAudioEngine::CloseSharedMemory() {
+    if (shmHeader) {
+        shmHeader->rackRunning.store(0, std::memory_order_release);
+        UnmapViewOfFile(shmHeader);
+        shmHeader = nullptr;
+    }
+    if (hMapFile) {
+        CloseHandle(hMapFile);
+        hMapFile = nullptr;
+    }
+    if (hAudioReady) {
+        CloseHandle(hAudioReady);
+        hAudioReady = nullptr;
+    }
+    if (hBufferNeeded) {
+        CloseHandle(hBufferNeeded);
+        hBufferNeeded = nullptr;
+    }
+}
+
+HRESULT RackAudioEngine::TryInitDacFormat(IAudioClient* client, DWORD targetRate, REFERENCE_TIME duration, TargetFormatType fmt, WAVEFORMATEXTENSIBLE* outWf) {
+    WAVEFORMATEXTENSIBLE wf{};
+    wf.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+    wf.Format.nChannels = 2;
+    wf.Format.nSamplesPerSec = targetRate;
+
+    if (fmt == FormatFloat32) {
+        wf.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+        wf.Format.wBitsPerSample = 32;
+        wf.Samples.wValidBitsPerSample = 32;
+        wf.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT_GUID;
+    } else if (fmt == FormatPCM32) {
+        wf.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+        wf.Format.wBitsPerSample = 32;
+        wf.Samples.wValidBitsPerSample = 32;
+        wf.SubFormat = KSDATAFORMAT_SUBTYPE_PCM_GUID;
+    } else if (fmt == FormatPCM24In32) {
+        wf.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+        wf.Format.wBitsPerSample = 32;
+        wf.Samples.wValidBitsPerSample = 24;
+        wf.SubFormat = KSDATAFORMAT_SUBTYPE_PCM_GUID;
+    } else if (fmt == FormatPCM24Packed) {
+        wf.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+        wf.Format.wBitsPerSample = 24;
+        wf.Samples.wValidBitsPerSample = 24;
+        wf.SubFormat = KSDATAFORMAT_SUBTYPE_PCM_GUID;
+    } else if (fmt == FormatPCM16) {
+        wf.Format.wFormatTag = WAVE_FORMAT_PCM;
+        wf.Format.wBitsPerSample = 16;
+        wf.Format.cbSize = 0;
+    }
+
+    wf.Format.nBlockAlign = (wf.Format.nChannels * wf.Format.wBitsPerSample) / 8;
+    wf.Format.nAvgBytesPerSec = wf.Format.nSamplesPerSec * wf.Format.nBlockAlign;
+    wf.dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+
+    HRESULT hr = client->Initialize(
+        AUDCLNT_SHAREMODE_EXCLUSIVE,
+        AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+        duration,
+        duration,
+        (WAVEFORMATEX*)&wf,
+        nullptr
+    );
+
+    if (SUCCEEDED(hr)) {
+        *outWf = wf;
+    }
+    return hr;
+}
+
+bool RackAudioEngine::InitWasapiDac() {
+    std::lock_guard<std::mutex> lock(dacMutex);
+    CloseWasapiDac();
+
+    HRESULT hr = CoCreateInstance(
+        __uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+        __uuidof(IMMDeviceEnumerator), (void**)&enumerator);
+    if (FAILED(hr)) return false;
+
+    if (!selectedDeviceId.empty()) {
+        std::wstring wId = utf8ToUtf16(selectedDeviceId);
+        hr = enumerator->GetDevice(wId.c_str(), &device);
+    }
+    if (!device) {
+        hr = enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, &device);
+    }
+    if (FAILED(hr) || !device) return false;
+
+    // Retrieve device friendly name
+    IPropertyStore* propStore = nullptr;
+    if (SUCCEEDED(device->OpenPropertyStore(STGM_READ, &propStore))) {
+        PROPVARIANT pv;
+        PropVariantInit(&pv);
+        if (SUCCEEDED(propStore->GetValue(PKEY_Device_FriendlyName, &pv))) {
+            if (pv.pwszVal) {
+                int size = WideCharToMultiByte(CP_UTF8, 0, pv.pwszVal, -1, nullptr, 0, nullptr, nullptr);
+                if (size > 0) {
+                    std::string s(size - 1, 0);
+                    WideCharToMultiByte(CP_UTF8, 0, pv.pwszVal, -1, &s[0], size, nullptr, nullptr);
+                    dacDeviceName = s;
+                }
+            }
+            PropVariantClear(&pv);
+        }
+        propStore->Release();
+    }
+
+    // Determine target sample rates to probe (including ultra-high 1536k and 1411.2k)
+    uint32_t baseRate = currentInputRate ? currentInputRate : 44100;
+    std::vector<DWORD> ratesToTry;
+
+    if (oversamplingMode == "Max (Highest Supported)") {
+        ratesToTry = { 1536000UL, 1411200UL, 768000UL, 705600UL, 384000UL, 352800UL, 192000UL, 176400UL, 96000UL, 88200UL, 48000UL, 44100UL };
+    } else if (oversamplingMode == "Max (Integer Scaling)") {
+        for (DWORD m : { 32, 16, 8, 4, 2, 1 }) {
+            ratesToTry.push_back(baseRate * m);
+        }
+        for (DWORD r : { 192000UL, 96000UL, 48000UL, 44100UL }) {
+            ratesToTry.push_back(r);
+        }
+    } else if (oversamplingMode == "32x") {
+        ratesToTry.push_back(baseRate * 32);
+        for (DWORD m : { 16, 8, 4, 2, 1 }) ratesToTry.push_back(baseRate * m);
+    } else if (oversamplingMode == "16x") {
+        ratesToTry.push_back(baseRate * 16);
+        for (DWORD m : { 8, 4, 2, 1 }) ratesToTry.push_back(baseRate * m);
+    } else if (oversamplingMode == "8x") {
+        ratesToTry.push_back(baseRate * 8);
+        for (DWORD m : { 4, 2, 1 }) ratesToTry.push_back(baseRate * m);
+    } else if (oversamplingMode == "4x") {
+        ratesToTry.push_back(baseRate * 4);
+        for (DWORD m : { 2, 1 }) ratesToTry.push_back(baseRate * m);
+    } else if (oversamplingMode == "2x") {
+        ratesToTry.push_back(baseRate * 2);
+        ratesToTry.push_back(baseRate);
+    } else {
+        ratesToTry.push_back(baseRate);
+        ratesToTry.push_back(48000UL);
+        ratesToTry.push_back(44100UL);
+    }
+
+    std::vector<TargetFormatType> formatsToTry = {
+        FormatFloat32, FormatPCM32, FormatPCM24In32, FormatPCM24Packed, FormatPCM16
+    };
+
+    REFERENCE_TIME bufferDuration = static_cast<REFERENCE_TIME>(configuredBufferMs * REFTIMES_PER_MILLISEC);
+    bool initOk = false;
+
+    for (DWORD rate : ratesToTry) {
+        for (TargetFormatType fmt : formatsToTry) {
+            IAudioClient* client = nullptr;
+            hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&client);
+            if (FAILED(hr)) continue;
+
+            WAVEFORMATEXTENSIBLE wf{};
+            hr = TryInitDacFormat(client, rate, bufferDuration, fmt, &wf);
+            if (SUCCEEDED(hr)) {
+                audioClient = client;
+                configuredDacRate = rate;
+                targetFormat = fmt;
+                waveFormat = wf;
+                initOk = true;
+                break;
+            } else {
+                client->Release();
+            }
+        }
+        if (initOk) break;
+    }
+
+    if (!initOk || !audioClient) {
+        LogError("Failed to negotiate exclusive mode format with DAC");
+        return false;
+    }
+
+    hr = audioClient->GetBufferSize(&outputBufferFrames);
+    if (FAILED(hr)) return false;
+
+    hAudioEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    hr = audioClient->SetEventHandle(hAudioEvent);
+    if (FAILED(hr)) return false;
+
+    hr = audioClient->GetService(__uuidof(IAudioRenderClient), (void**)&renderClient);
+    if (FAILED(hr)) return false;
+
+    // Prefill silence buffer
+    BYTE* pData = nullptr;
+    if (SUCCEEDED(renderClient->GetBuffer(outputBufferFrames, &pData))) {
+        size_t bytes = outputBufferFrames * waveFormat.Format.nBlockAlign;
+        memset(pData, 0, bytes);
+        renderClient->ReleaseBuffer(outputBufferFrames, 0);
+    }
+
+    if (shmHeader) {
+        shmHeader->dacSampleRate = configuredDacRate;
+        shmHeader->dacLatencyFrames = outputBufferFrames;
+        shmHeader->dacChannels = 2;
+    }
+
+    if (vstChain) {
+        vstChain->SetSampleRateAndBlockSize(configuredDacRate, 1024);
+    }
+
+    return true;
+}
+
+void RackAudioEngine::CloseWasapiDac() {
+    if (audioClient) {
+        audioClient->Stop();
+        audioClient->Release();
+        audioClient = nullptr;
+    }
+    if (renderClient) {
+        renderClient->Release();
+        renderClient = nullptr;
+    }
+    if (device) {
+        device->Release();
+        device = nullptr;
+    }
+    if (enumerator) {
+        enumerator->Release();
+        enumerator = nullptr;
+    }
+    if (hAudioEvent) {
+        CloseHandle(hAudioEvent);
+        hAudioEvent = nullptr;
+    }
+    if (resampler) {
+        soxr_delete(resampler);
+        resampler = nullptr;
+        resamplerInRate = 0;
+        resamplerOutRate = 0;
+    }
+}
+
+bool RackAudioEngine::Start() {
+    if (isRunning.load()) return true;
+
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    InitSharedMemory();
+
+    auto& session = PresetManager::Instance().GetSessionState();
+    oversamplingMode = session.oversampling;
+    selectedDeviceId = session.dacDeviceId;
+    configuredBufferMs = session.dacBufferMs;
+
+    if (!InitWasapiDac()) {
+        LogError("InitWasapiDac failed on Start()");
+    }
+
+    std::string presetPath = PresetManager::Instance().GetDefaultPresetPath();
+    if (!presetPath.empty()) {
+        auto preset = PresetManager::Instance().LoadPreset(presetPath);
+        vstChain->LoadPreset(preset);
+    }
+
+    isRunning.store(true);
+    audioThread = std::thread(&RackAudioEngine::AudioThreadProc, this);
+    return true;
+}
+
+void RackAudioEngine::Stop() {
+    if (!isRunning.load()) return;
+    isRunning.store(false);
+
+    if (hAudioEvent) {
+        SetEvent(hAudioEvent);
+    }
+    if (audioThread.joinable()) {
+        audioThread.join();
+    }
+
+    CloseWasapiDac();
+    CloseSharedMemory();
+    CoUninitialize();
+}
+
+bool RackAudioEngine::RestartDac() {
+    std::lock_guard<std::mutex> lock(dacMutex);
+    return InitWasapiDac();
+}
+
+void RackAudioEngine::SetOversamplingMode(const std::string& mode) {
+    oversamplingMode = mode;
+    PresetManager::Instance().GetSessionState().oversampling = mode;
+    PresetManager::Instance().SaveSessionState();
+    RestartDac();
+}
+
+void RackAudioEngine::SetDacDeviceId(const std::string& id) {
+    selectedDeviceId = id;
+    PresetManager::Instance().GetSessionState().dacDeviceId = id;
+    PresetManager::Instance().SaveSessionState();
+    RestartDac();
+}
+
+std::vector<DacDeviceInfo> RackAudioEngine::GetAvailableOutputDevices() {
+    std::vector<DacDeviceInfo> list;
+    IMMDeviceEnumerator* pEnum = nullptr;
+    if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void**)&pEnum))) {
+        IMMDeviceCollection* col = nullptr;
+        if (SUCCEEDED(pEnum->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &col))) {
+            UINT count = 0;
+            col->GetCount(&count);
+            for (UINT i = 0; i < count; ++i) {
+                IMMDevice* dev = nullptr;
+                if (SUCCEEDED(col->Item(i, &dev))) {
+                    LPWSTR idPtr = nullptr;
+                    std::string dId;
+                    if (SUCCEEDED(dev->GetId(&idPtr))) {
+                        int size = WideCharToMultiByte(CP_UTF8, 0, idPtr, -1, nullptr, 0, nullptr, nullptr);
+                        if (size > 0) {
+                            dId.resize(size - 1);
+                            WideCharToMultiByte(CP_UTF8, 0, idPtr, -1, &dId[0], size, nullptr, nullptr);
+                        }
+                        CoTaskMemFree(idPtr);
+                    }
+                    IPropertyStore* ps = nullptr;
+                    std::string dName = "Audio Endpoint";
+                    if (SUCCEEDED(dev->OpenPropertyStore(STGM_READ, &ps))) {
+                        PROPVARIANT pv;
+                        PropVariantInit(&pv);
+                        if (SUCCEEDED(ps->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.pwszVal) {
+                            int size = WideCharToMultiByte(CP_UTF8, 0, pv.pwszVal, -1, nullptr, 0, nullptr, nullptr);
+                            if (size > 0) {
+                                dName.resize(size - 1);
+                                WideCharToMultiByte(CP_UTF8, 0, pv.pwszVal, -1, &dName[0], size, nullptr, nullptr);
+                            }
+                            PropVariantClear(&pv);
+                        }
+                        ps->Release();
+                    }
+                    list.push_back({ dId, dName });
+                    dev->Release();
+                }
+            }
+            col->Release();
+        }
+        pEnum->Release();
+    }
+    return list;
+}
+
+std::string RackAudioEngine::GetDacFormatName() const {
+    switch (targetFormat) {
+        case FormatFloat32: return "32-bit Float";
+        case FormatPCM32: return "32-bit PCM";
+        case FormatPCM24In32: return "24-in-32 PCM";
+        case FormatPCM24Packed: return "24-bit Packed";
+        case FormatPCM16: return "16-bit PCM";
+        default: return "Unknown";
+    }
+}
+
+sna::ipc::TransportState RackAudioEngine::GetTransportState() const {
+    if (!shmHeader) return sna::ipc::TransportStopped;
+    return static_cast<sna::ipc::TransportState>(shmHeader->transportState.load(std::memory_order_relaxed));
+}
+
+bool RackAudioEngine::IsConnectedToMusikcube() const {
+    if (!shmHeader) return false;
+    return shmHeader->clientConnected.load(std::memory_order_relaxed) != 0;
+}
+
+void RackAudioEngine::AudioThreadProc() {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+
+    DWORD taskIndex = 0;
+    mmcssHandle = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
+
+    if (audioClient) {
+        audioClient->Start();
+    }
+
+    while (isRunning.load()) {
+        if (!audioClient || !renderClient || !hAudioEvent) {
+            Sleep(20);
+            continue;
+        }
+
+        DWORD waitRes = WaitForSingleObject(hAudioEvent, 100);
+        if (waitRes != WAIT_OBJECT_0) {
+            continue;
+        }
+
+        if (!isRunning.load()) break;
+
+        UINT32 padding = 0;
+        if (FAILED(audioClient->GetCurrentPadding(&padding))) {
+            continue;
+        }
+
+        UINT32 framesNeeded = outputBufferFrames - padding;
+        if (framesNeeded == 0) continue;
+
+        auto dspStartTime = std::chrono::high_resolution_clock::now();
+
+        // 1. Resample from Shared Memory to configuredDacRate
+        uint32_t inRate = (shmHeader && shmHeader->inputSampleRate > 0) ? shmHeader->inputSampleRate : 44100;
+        currentInputRate = inRate;
+        currentInputChannels = (shmHeader && shmHeader->inputChannels > 0) ? shmHeader->inputChannels : 2;
+
+        if (dspProcessBuffer.size() < framesNeeded * 2) {
+            dspProcessBuffer.resize(framesNeeded * 2);
+        }
+
+        if (configuredDacRate == inRate) {
+            // Native rate: direct read
+            size_t read = 0;
+            if (shmHeader && GetTransportState() == sna::ipc::TransportPlaying) {
+                read = sna::ipc::ShmRead(shmHeader, dspProcessBuffer.data(), framesNeeded);
+            }
+            if (read < framesNeeded) {
+                std::memset(dspProcessBuffer.data() + (read * 2), 0, (framesNeeded - read) * 2 * sizeof(float));
+                if (GetTransportState() == sna::ipc::TransportPlaying) {
+                    underrunCount.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+            if (hBufferNeeded) SetEvent(hBufferNeeded);
+        } else {
+            // Need SoXR resampling up to 1536 kHz
+            if (!resampler || resamplerInRate != inRate || resamplerOutRate != configuredDacRate) {
+                if (resampler) soxr_delete(resampler);
+                soxr_quality_spec_t q_spec = soxr_quality_spec(SOXR_HQ, 0);
+                soxr_io_spec_t io_spec = soxr_io_spec(SOXR_FLOAT32_I, SOXR_FLOAT32_I);
+                soxr_error_t err;
+                resampler = soxr_create(inRate, configuredDacRate, 2, &err, &io_spec, &q_spec, nullptr);
+                resamplerInRate = inRate;
+                resamplerOutRate = configuredDacRate;
+            }
+
+            size_t inFramesNeeded = static_cast<size_t>(std::ceil(static_cast<double>(framesNeeded) * inRate / configuredDacRate)) + 32;
+            if (resampleInputBuffer.size() < inFramesNeeded * 2) {
+                resampleInputBuffer.resize(inFramesNeeded * 2);
+            }
+
+            size_t read = 0;
+            if (shmHeader && GetTransportState() == sna::ipc::TransportPlaying) {
+                read = sna::ipc::ShmRead(shmHeader, resampleInputBuffer.data(), inFramesNeeded);
+            }
+            if (read < inFramesNeeded) {
+                std::memset(resampleInputBuffer.data() + (read * 2), 0, (inFramesNeeded - read) * 2 * sizeof(float));
+                if (GetTransportState() == sna::ipc::TransportPlaying) {
+                    underrunCount.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+            if (hBufferNeeded) SetEvent(hBufferNeeded);
+
+            size_t odone = 0;
+            size_t idone = 0;
+            soxr_process(resampler, resampleInputBuffer.data(), inFramesNeeded, &idone, dspProcessBuffer.data(), framesNeeded, &odone);
+            if (odone < framesNeeded) {
+                std::memset(dspProcessBuffer.data() + (odone * 2), 0, (framesNeeded - odone) * 2 * sizeof(float));
+            }
+        }
+
+        // 2. VST Chain Processing
+        if (vstChain) {
+            vstChain->Process(dspProcessBuffer.data(), framesNeeded, 2);
+        }
+
+        // 3. Compute Master Telemetry (True Peak / ISP overshoot detection)
+        float peak = 0.0f;
+        float sumSq = 0.0f;
+        size_t totalSamples = framesNeeded * 2;
+        for (size_t i = 0; i < totalSamples; ++i) {
+            float s = std::abs(dspProcessBuffer[i]);
+            if (s > peak) peak = s;
+            sumSq += s * s;
+        }
+
+        float curPeakDb = (peak > 1e-5f) ? (20.0f * std::log10(peak)) : -100.0f;
+        float curRmsDb = (totalSamples > 0 && sumSq > 1e-10f) ? (20.0f * std::log10(std::sqrt(sumSq / totalSamples))) : -100.0f;
+
+        auto now = std::chrono::steady_clock::now();
+        float prevPeak = masterPeakDb.load(std::memory_order_relaxed);
+        float newPeak = (curPeakDb >= prevPeak) ? curPeakDb : (std::max)(curPeakDb, prevPeak - 0.35f);
+        masterPeakDb.store(newPeak, std::memory_order_relaxed);
+        masterRmsDb.store(curRmsDb, std::memory_order_relaxed);
+
+        if (curPeakDb > 0.0f) {
+            masterIspDb.store(curPeakDb, std::memory_order_relaxed);
+        } else {
+            float prevIsp = masterIspDb.load(std::memory_order_relaxed);
+            if (prevIsp > -90.0f) {
+                masterIspDb.store((std::max)(-100.0f, prevIsp - 0.5f), std::memory_order_relaxed);
+            }
+        }
+
+        float prevHold = masterPeakHoldDb.load(std::memory_order_relaxed);
+        if (curPeakDb >= prevHold) {
+            masterPeakHoldDb.store(curPeakDb, std::memory_order_relaxed);
+            masterPeakHoldTime = now;
+        } else {
+            auto elapsedHold = std::chrono::duration_cast<std::chrono::milliseconds>(now - masterPeakHoldTime).count();
+            if (elapsedHold > 500) {
+                masterPeakHoldDb.store((std::max)(newPeak, prevHold - 0.4f), std::memory_order_relaxed);
+            }
+        }
+
+        // 4. Format Conversion and Output to WASAPI
+        BYTE* pData = nullptr;
+        if (SUCCEEDED(renderClient->GetBuffer(framesNeeded, &pData)) && pData) {
+            if (targetFormat == FormatFloat32) {
+                float* dst = reinterpret_cast<float*>(pData);
+                std::memcpy(dst, dspProcessBuffer.data(), framesNeeded * 2 * sizeof(float));
+            } else if (targetFormat == FormatPCM32) {
+                int32_t* dst = reinterpret_cast<int32_t*>(pData);
+                for (size_t i = 0; i < totalSamples; ++i) {
+                    double s = dspProcessBuffer[i];
+                    if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
+                    dst[i] = static_cast<int32_t>(s * 2147483647.0);
+                }
+            } else if (targetFormat == FormatPCM24In32) {
+                int32_t* dst = reinterpret_cast<int32_t*>(pData);
+                for (size_t i = 0; i < totalSamples; ++i) {
+                    double s = dspProcessBuffer[i];
+                    if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
+                    dst[i] = (static_cast<int32_t>(s * 8388607.0)) << 8;
+                }
+            } else if (targetFormat == FormatPCM24Packed) {
+                uint8_t* dst = pData;
+                for (size_t i = 0; i < totalSamples; ++i) {
+                    double s = dspProcessBuffer[i];
+                    if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
+                    int32_t val = static_cast<int32_t>(s * 8388607.0);
+                    dst[3 * i] = val & 0xFF;
+                    dst[3 * i + 1] = (val >> 8) & 0xFF;
+                    dst[3 * i + 2] = (val >> 16) & 0xFF;
+                }
+            } else if (targetFormat == FormatPCM16) {
+                int16_t* dst = reinterpret_cast<int16_t*>(pData);
+                for (size_t i = 0; i < totalSamples; ++i) {
+                    double s = dspProcessBuffer[i];
+                    if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
+                    dst[i] = static_cast<int16_t>(s * 32767.0);
+                }
+            }
+            renderClient->ReleaseBuffer(framesNeeded, 0);
+        }
+
+        // 5. DSP load telemetry
+        auto dspEndTime = std::chrono::high_resolution_clock::now();
+        double dspElapsedUs = std::chrono::duration<double, std::micro>(dspEndTime - dspStartTime).count();
+        double bufferDurationUs = (static_cast<double>(framesNeeded) / configuredDacRate) * 1000000.0;
+        float load = (bufferDurationUs > 0.0) ? static_cast<float>((dspElapsedUs / bufferDurationUs) * 100.0) : 0.0f;
+        dspLoadPercent.store(load, std::memory_order_relaxed);
+        if (shmHeader) {
+            shmHeader->dspLoadPercent.store(load, std::memory_order_relaxed);
+            shmHeader->underrunCount.store(underrunCount.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        }
+    }
+
+    if (mmcssHandle) {
+        AvRevertMmThreadCharacteristics(mmcssHandle);
+        mmcssHandle = nullptr;
+    }
+    CoUninitialize();
+}

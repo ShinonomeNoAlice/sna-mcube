@@ -1,0 +1,309 @@
+#include "SnaVstTrackOut.h"
+#include <musikcore/sdk/constants.h>
+#include <chrono>
+#include <thread>
+#include <cmath>
+
+using Lock = std::unique_lock<std::recursive_mutex>;
+
+class SnaShmDevice : public IDevice {
+public:
+    SnaShmDevice(const std::string& id, const std::string& name) : id(id), name(name) {}
+    void Release() override { delete this; }
+    const char* Name() const override { return name.c_str(); }
+    const char* Id() const override { return id.c_str(); }
+private:
+    std::string id;
+    std::string name;
+};
+
+class SnaShmDeviceList : public IDeviceList {
+public:
+    SnaShmDeviceList() {
+        devices.push_back(new SnaShmDevice("sna_vst_rack_shm", "SNA VST Rack (Shared Memory Pipe)"));
+    }
+    ~SnaShmDeviceList() {
+        for (auto d : devices) {
+            d->Release();
+        }
+    }
+    void Release() override { delete this; }
+    size_t Count() const override { return devices.size(); }
+    const IDevice* At(size_t index) const override {
+        if (index < devices.size()) return devices[index];
+        return nullptr;
+    }
+private:
+    std::vector<IDevice*> devices;
+};
+
+SnaVstTrackOut::SnaVstTrackOut() {
+    EnsureShmConnected();
+}
+
+SnaVstTrackOut::~SnaVstTrackOut() {
+    Stop();
+    DisconnectShm();
+}
+
+void SnaVstTrackOut::Release() {
+    delete this;
+}
+
+bool SnaVstTrackOut::EnsureShmConnected() {
+    if (this->header && this->hMapFile) {
+        return true;
+    }
+
+    this->hMapFile = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, sna::ipc::SHM_MAP_NAME);
+    bool newlyCreated = false;
+    if (!this->hMapFile) {
+        this->hMapFile = CreateFileMappingW(
+            INVALID_HANDLE_VALUE,
+            nullptr,
+            PAGE_READWRITE,
+            0,
+            static_cast<DWORD>(sna::ipc::SHM_TOTAL_SIZE),
+            sna::ipc::SHM_MAP_NAME
+        );
+        newlyCreated = true;
+    }
+
+    if (!this->hMapFile) {
+        return false;
+    }
+
+    void* view = MapViewOfFile(this->hMapFile, FILE_MAP_ALL_ACCESS, 0, 0, sna::ipc::SHM_TOTAL_SIZE);
+    if (!view) {
+        CloseHandle(this->hMapFile);
+        this->hMapFile = nullptr;
+        return false;
+    }
+
+    this->header = reinterpret_cast<sna::ipc::SnaAudioHeader*>(view);
+
+    if (newlyCreated || this->header->magic != sna::ipc::SHM_MAGIC) {
+        std::memset(view, 0, sna::ipc::SHM_TOTAL_SIZE);
+        this->header->magic = sna::ipc::SHM_MAGIC;
+        this->header->version = sna::ipc::SHM_VERSION;
+        this->header->ringBufferFrames = sna::ipc::SHM_RING_BUFFER_FRAMES;
+        this->header->ringChannels = sna::ipc::SHM_CHANNELS;
+        this->header->inputSampleRate = 44100;
+        this->header->inputChannels = 2;
+        this->header->writeCursor.store(0, std::memory_order_relaxed);
+        this->header->readCursor.store(0, std::memory_order_relaxed);
+    }
+
+    this->header->clientConnected.store(1, std::memory_order_release);
+
+    if (!this->hAudioReady) {
+        this->hAudioReady = CreateEventW(nullptr, FALSE, FALSE, sna::ipc::SHM_EVENT_AUDIO_READY);
+    }
+    if (!this->hBufferNeeded) {
+        this->hBufferNeeded = CreateEventW(nullptr, FALSE, FALSE, sna::ipc::SHM_EVENT_BUFFER_NEEDED);
+    }
+
+    return true;
+}
+
+void SnaVstTrackOut::DisconnectShm() {
+    if (this->header) {
+        this->header->clientConnected.store(0, std::memory_order_release);
+        UnmapViewOfFile(this->header);
+        this->header = nullptr;
+    }
+    if (this->hMapFile) {
+        CloseHandle(this->hMapFile);
+        this->hMapFile = nullptr;
+    }
+    if (this->hAudioReady) {
+        CloseHandle(this->hAudioReady);
+        this->hAudioReady = nullptr;
+    }
+    if (this->hBufferNeeded) {
+        CloseHandle(this->hBufferNeeded);
+        this->hBufferNeeded = nullptr;
+    }
+}
+
+void SnaVstTrackOut::Pause() {
+    this->isPaused = true;
+    Lock lock(this->mutex);
+    if (this->header) {
+        this->header->transportState.store(sna::ipc::TransportPaused, std::memory_order_release);
+    }
+}
+
+void SnaVstTrackOut::Resume() {
+    this->isPaused = false;
+    Lock lock(this->mutex);
+    if (this->header) {
+        this->header->transportState.store(sna::ipc::TransportPlaying, std::memory_order_release);
+    }
+}
+
+void SnaVstTrackOut::SetVolume(double volume) {
+    this->volume = (std::max)(0.0, (std::min)(1.0, volume));
+}
+
+double SnaVstTrackOut::GetVolume() {
+    return this->volume;
+}
+
+void SnaVstTrackOut::Stop() {
+    this->isPlaying = false;
+    this->isPaused = false;
+    Lock lock(this->mutex);
+    if (this->header) {
+        this->header->transportState.store(sna::ipc::TransportStopped, std::memory_order_release);
+        // Clear remaining frames on stop
+        uint64_t w = this->header->writeCursor.load(std::memory_order_relaxed);
+        this->header->readCursor.store(w, std::memory_order_release);
+    }
+    if (this->hAudioReady) {
+        SetEvent(this->hAudioReady);
+    }
+}
+
+OutputState SnaVstTrackOut::Play(IBuffer *buffer, IBufferProvider *provider) {
+    Lock lock(this->mutex);
+
+    if (this->isPaused) {
+        return OutputState::InvalidState;
+    }
+
+    if (!EnsureShmConnected()) {
+        return OutputState::FormatError;
+    }
+
+    size_t samples = buffer->Samples();
+    size_t channels = buffer->Channels();
+    if (samples == 0 || channels == 0) {
+        provider->OnBufferProcessed(buffer);
+        return OutputState::BufferWritten;
+    }
+
+    size_t frames = samples / channels;
+    const float* src = buffer->BufferPointer();
+
+    // Prepare stereo interleaved buffer
+    const float* stereoSrc = src;
+    if (channels == 1) {
+        if (this->stagingStereo.size() < frames * 2) {
+            this->stagingStereo.resize(frames * 2);
+        }
+        for (size_t i = 0; i < frames; ++i) {
+            this->stagingStereo[i * 2] = src[i];
+            this->stagingStereo[i * 2 + 1] = src[i];
+        }
+        stereoSrc = this->stagingStereo.data();
+    } else if (channels > 2) {
+        // Fold/truncate to stereo
+        if (this->stagingStereo.size() < frames * 2) {
+            this->stagingStereo.resize(frames * 2);
+        }
+        for (size_t i = 0; i < frames; ++i) {
+            this->stagingStereo[i * 2] = src[i * channels];
+            this->stagingStereo[i * 2 + 1] = src[i * channels + 1];
+        }
+        stereoSrc = this->stagingStereo.data();
+    }
+
+    // Apply volume if not 1.0
+    if (std::abs(this->volume - 1.0) > 0.001) {
+        if (stereoSrc != this->stagingStereo.data()) {
+            if (this->stagingStereo.size() < frames * 2) {
+                this->stagingStereo.resize(frames * 2);
+            }
+            std::memcpy(this->stagingStereo.data(), stereoSrc, frames * 2 * sizeof(float));
+            stereoSrc = this->stagingStereo.data();
+        }
+        float vol = static_cast<float>(this->volume);
+        float* modifiable = this->stagingStereo.data();
+        for (size_t i = 0; i < frames * 2; ++i) {
+            modifiable[i] *= vol;
+        }
+    }
+
+    // Update transport & input format
+    this->header->inputSampleRate = buffer->SampleRate();
+    this->header->inputChannels = static_cast<uint32_t>(channels);
+    this->header->transportState.store(sna::ipc::TransportPlaying, std::memory_order_release);
+    this->isPlaying = true;
+
+    // Check available space
+    uint64_t available = sna::ipc::ShmFramesAvailableToWrite(this->header);
+    if (available < frames) {
+        // Wait briefly for consumer pacing
+        if (this->hBufferNeeded) {
+            WaitForSingleObject(this->hBufferNeeded, 25);
+            available = sna::ipc::ShmFramesAvailableToWrite(this->header);
+        }
+    }
+
+    if (available < frames) {
+        // Buffer still full: backpressure
+        return OutputState::BufferFull;
+    }
+
+    size_t written = sna::ipc::ShmWrite(this->header, stereoSrc, frames);
+    if (written > 0 && this->hAudioReady) {
+        SetEvent(this->hAudioReady);
+    }
+
+    provider->OnBufferProcessed(buffer);
+    return OutputState::BufferWritten;
+}
+
+double SnaVstTrackOut::Latency() {
+    Lock lock(this->mutex);
+    if (!this->header) return 0.0;
+
+    uint32_t inRate = this->header->inputSampleRate ? this->header->inputSampleRate : 44100;
+    uint64_t queuedFrames = sna::ipc::ShmFramesAvailableToRead(this->header);
+    double shmLatency = static_cast<double>(queuedFrames) / static_cast<double>(inRate);
+
+    double dacLatency = 0.0;
+    if (this->header->dacSampleRate > 0 && this->header->dacLatencyFrames > 0) {
+        dacLatency = static_cast<double>(this->header->dacLatencyFrames) / static_cast<double>(this->header->dacSampleRate);
+    }
+
+    return shmLatency + dacLatency;
+}
+
+void SnaVstTrackOut::Drain() {
+    Lock lock(this->mutex);
+    if (!this->header) return;
+
+    auto start = std::chrono::steady_clock::now();
+    while (this->isPlaying && !this->isPaused) {
+        uint64_t remaining = sna::ipc::ShmFramesAvailableToRead(this->header);
+        if (remaining == 0) break;
+
+        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - start).count();
+        if (elapsed > 2000) break; // 2s drain timeout
+
+        Sleep(20);
+    }
+}
+
+IDeviceList* SnaVstTrackOut::GetDeviceList() {
+    return new SnaShmDeviceList();
+}
+
+bool SnaVstTrackOut::SetDefaultDevice(const char* /*deviceId*/) {
+    return true;
+}
+
+IDevice* SnaVstTrackOut::GetDefaultDevice() {
+    return new SnaShmDevice("sna_vst_rack_shm", "SNA VST Rack (Shared Memory Pipe)");
+}
+
+int SnaVstTrackOut::GetDefaultSampleRate() {
+    Lock lock(this->mutex);
+    if (this->header && this->header->dacSampleRate > 0) {
+        return static_cast<int>(this->header->dacSampleRate);
+    }
+    return 44100;
+}

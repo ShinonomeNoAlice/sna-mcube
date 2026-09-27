@@ -1,0 +1,286 @@
+#include "PresetManager.h"
+#include <toml.hpp>
+#include <nlohmann/json.hpp>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <windows.h>
+
+namespace fs = std::filesystem;
+using json = nlohmann::json;
+
+PresetManager& PresetManager::Instance() {
+    static PresetManager sInstance;
+    return sInstance;
+}
+
+PresetManager::~PresetManager() {
+    SaveSessionState();
+}
+
+std::string PresetManager::GetSessionStateFilePath() const {
+    char* appdata = nullptr;
+    size_t len = 0;
+    if (_dupenv_s(&appdata, &len, "APPDATA") == 0 && appdata != nullptr) {
+        fs::path p = fs::path(appdata) / "sna-vst-rack";
+        fs::create_directories(p);
+        free(appdata);
+        return (p / "session_state.json").string();
+    }
+    return "session_state.json";
+}
+
+std::string PresetManager::GetPresetsDirPath() const {
+    if (fs::exists("presets")) {
+        return "presets";
+    }
+    char* appdata = nullptr;
+    size_t len = 0;
+    if (_dupenv_s(&appdata, &len, "APPDATA") == 0 && appdata != nullptr) {
+        fs::path p = fs::path(appdata) / "sna-vst-rack" / "presets";
+        fs::create_directories(p);
+        free(appdata);
+        return p.string();
+    }
+    return "presets";
+}
+
+std::string PresetManager::GetDefaultPresetPath() const {
+    if (!sessionState.lastPresetPath.empty() && fs::exists(sessionState.lastPresetPath)) {
+        return sessionState.lastPresetPath;
+    }
+    if (fs::exists("presets/iem_mastering.toml")) {
+        return "presets/iem_mastering.toml";
+    }
+    if (fs::exists("presets/default.toml")) {
+        return "presets/default.toml";
+    }
+    return "";
+}
+
+void PresetManager::Initialize() {
+    LoadSessionState();
+    GetAvailablePresets();
+}
+
+void PresetManager::LoadSessionState() {
+    std::string path = GetSessionStateFilePath();
+    if (!fs::exists(path)) return;
+
+    try {
+        std::ifstream file(path);
+        if (!file.is_open()) return;
+
+        json j;
+        file >> j;
+
+        if (j.contains("last_preset")) sessionState.lastPresetPath = j["last_preset"].get<std::string>();
+        if (j.contains("theme")) sessionState.theme = j["theme"].get<std::string>();
+        if (j.contains("oversampling")) sessionState.oversampling = j["oversampling"].get<std::string>();
+        if (j.contains("dac_device_id")) sessionState.dacDeviceId = j["dac_device_id"].get<std::string>();
+        if (j.contains("dac_buffer_ms")) sessionState.dacBufferMs = j["dac_buffer_ms"].get<double>();
+        if (j.contains("dac_settling_ms")) sessionState.dacSettlingMs = j["dac_settling_ms"].get<int>();
+        if (j.contains("vst_block_size")) sessionState.vstBlockSize = j["vst_block_size"].get<int>();
+
+        if (j.contains("plugins") && j["plugins"].is_object()) {
+            for (auto& [key, val] : j["plugins"].items()) {
+                PluginRuntimeState st;
+                st.path = key;
+                if (val.contains("bypass")) st.bypass = val["bypass"].get<bool>();
+                if (val.contains("show_ui")) st.showUi = val["show_ui"].get<bool>();
+                if (val.contains("x")) st.windowX = val["x"].get<int>();
+                if (val.contains("y")) st.windowY = val["y"].get<int>();
+                if (val.contains("w")) st.windowW = val["w"].get<int>();
+                if (val.contains("h")) st.windowH = val["h"].get<int>();
+                sessionState.pluginStates[key] = st;
+            }
+        }
+    } catch (...) {
+        // Fallback to default state if parsing fails
+    }
+}
+
+void PresetManager::SaveSessionState() {
+    std::string path = GetSessionStateFilePath();
+    try {
+        json j;
+        j["last_preset"] = sessionState.lastPresetPath;
+        j["theme"] = sessionState.theme;
+        j["oversampling"] = sessionState.oversampling;
+        j["dac_device_id"] = sessionState.dacDeviceId;
+        j["dac_buffer_ms"] = sessionState.dacBufferMs;
+        j["dac_settling_ms"] = sessionState.dacSettlingMs;
+        j["vst_block_size"] = sessionState.vstBlockSize;
+
+        json pluginsObj = json::object();
+        for (const auto& [key, st] : sessionState.pluginStates) {
+            json p;
+            p["bypass"] = st.bypass;
+            p["show_ui"] = st.showUi;
+            p["x"] = st.windowX;
+            p["y"] = st.windowY;
+            p["w"] = st.windowW;
+            p["h"] = st.windowH;
+            pluginsObj[key] = p;
+        }
+        j["plugins"] = pluginsObj;
+
+        std::ofstream file(path);
+        if (file.is_open()) {
+            file << j.dump(4);
+        }
+    } catch (...) {
+        // Ignore file save failures
+    }
+}
+
+RackPreset PresetManager::LoadPreset(const std::string& path) {
+    RackPreset preset;
+    preset.filePath = path;
+
+    if (!fs::exists(path)) {
+        return preset;
+    }
+
+    try {
+        auto tomlData = toml::parse_file(path);
+        preset.name = tomlData["name"].value_or(fs::path(path).stem().string());
+        preset.description = tomlData["description"].value_or("");
+
+        auto chainArray = tomlData["chain"].as_array();
+        if (chainArray) {
+            for (const auto& elem : *chainArray) {
+                const auto* tbl = elem.as_table();
+                if (!tbl) continue;
+
+                PluginPresetConfig p;
+                p.path = (*tbl)["path"].value_or("");
+                p.presetPath = (*tbl)["preset"].value_or("");
+                p.windowTitle = (*tbl)["window_title"].value_or("");
+                p.autoload = (*tbl)["autoload"].value_or(true);
+                p.bypass = (*tbl)["bypass"].value_or(false);
+                p.showUi = (*tbl)["show_ui"].value_or(false);
+
+                // Check session state overrides
+                auto it = sessionState.pluginStates.find(p.path);
+                if (it != sessionState.pluginStates.end()) {
+                    p.bypass = it->second.bypass;
+                    p.showUi = it->second.showUi;
+                }
+
+                if (!p.path.empty()) {
+                    preset.plugins.push_back(p);
+                }
+            }
+        }
+
+        sessionState.lastPresetPath = path;
+    } catch (...) {
+        // Return empty or partial preset on error
+    }
+
+    return preset;
+}
+
+bool PresetManager::SaveCurrentAsPreset(const std::string& name, const std::vector<PluginPresetConfig>& plugins) {
+    std::string safeName = name;
+    if (safeName.empty()) safeName = "preset_custom";
+    if (safeName.find(".toml") == std::string::npos) {
+        safeName += ".toml";
+    }
+
+    fs::path targetDir = GetPresetsDirPath();
+    fs::create_directories(targetDir);
+    fs::path targetPath = targetDir / safeName;
+
+    try {
+        std::ofstream file(targetPath);
+        if (!file.is_open()) return false;
+
+        file << "# sna-vst-rack Preset File\n";
+        file << "name = \"" << name << "\"\n";
+        file << "description = \"User saved preset\"\n\n";
+
+        for (const auto& p : plugins) {
+            file << "[[chain]]\n";
+            file << "autoload = " << (p.autoload ? "true" : "false") << "\n";
+            file << "bypass = " << (p.bypass ? "true" : "false") << "\n";
+            file << "path = '" << p.path << "'\n";
+            if (!p.presetPath.empty()) {
+                file << "preset = '" << p.presetPath << "'\n";
+            }
+            if (!p.windowTitle.empty()) {
+                file << "window_title = '" << p.windowTitle << "'\n";
+            }
+            file << "show_ui = " << (p.showUi ? "true" : "false") << "\n\n";
+        }
+
+        sessionState.lastPresetPath = targetPath.string();
+        SaveSessionState();
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+void PresetManager::UpdatePluginWindowState(const std::string& path, int x, int y, int w, int h, bool showUi) {
+    auto& st = sessionState.pluginStates[path];
+    st.path = path;
+    st.windowX = x;
+    st.windowY = y;
+    st.windowW = w;
+    st.windowH = h;
+    st.showUi = showUi;
+    SaveSessionState();
+}
+
+void PresetManager::UpdatePluginBypass(const std::string& path, bool bypass) {
+    auto& st = sessionState.pluginStates[path];
+    st.path = path;
+    st.bypass = bypass;
+    SaveSessionState();
+}
+
+PluginRuntimeState PresetManager::GetPluginRuntimeState(const std::string& path) {
+    auto it = sessionState.pluginStates.find(path);
+    if (it != sessionState.pluginStates.end()) {
+        return it->second;
+    }
+    PluginRuntimeState st;
+    st.path = path;
+    return st;
+}
+
+std::vector<RackPreset> PresetManager::GetAvailablePresets() {
+    cachedPresets.clear();
+    std::vector<std::string> searchDirs = { "presets", "../presets", GetPresetsDirPath() };
+
+    // Also check APPDATA wasapiexclusive_vst.toml
+    char* appdata = nullptr;
+    size_t len = 0;
+    if (_dupenv_s(&appdata, &len, "APPDATA") == 0 && appdata != nullptr) {
+        fs::path mcToml = fs::path(appdata) / "musikcube" / "wasapiexclusive_vst.toml";
+        if (fs::exists(mcToml)) {
+            RackPreset p = LoadPreset(mcToml.string());
+            p.name = "wasapiexclusive_vst (Legacy Musikcube)";
+            cachedPresets.push_back(p);
+        }
+        free(appdata);
+    }
+
+    std::vector<std::string> checkedPaths;
+    for (const auto& dirStr : searchDirs) {
+        if (!fs::exists(dirStr)) continue;
+        for (const auto& entry : fs::directory_iterator(dirStr)) {
+            if (entry.is_regular_file() && entry.path().extension() == ".toml") {
+                std::string pStr = entry.path().string();
+                if (std::find(checkedPaths.begin(), checkedPaths.end(), pStr) == checkedPaths.end()) {
+                    checkedPaths.push_back(pStr);
+                    cachedPresets.push_back(LoadPreset(pStr));
+                }
+            }
+        }
+    }
+
+    return cachedPresets;
+}

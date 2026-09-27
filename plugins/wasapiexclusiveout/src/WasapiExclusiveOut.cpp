@@ -40,7 +40,6 @@
 #include <musikcore/sdk/IPreferences.h>
 #include <musikcore/sdk/ISchema.h>
 #include <musikcore/sdk/IDebug.h>
-#include "VstHost.h"
 #include <AudioSessionTypes.h>
 #include <Functiondiscoverykeys_devpkey.h>
 #include <iostream>
@@ -68,9 +67,6 @@
 #define PREF_SOXR_CUSTOM_PASSBAND_END "soxr_custom_passband_end"
 #define PREF_SOXR_CUSTOM_STOPBAND_BEGIN "soxr_custom_stopband_begin"
 #define PREF_SOXR_CUSTOM_DOUBLE_PRECISION "soxr_custom_double_precision"
-#define PREF_VST_ENABLED "vst_enabled"
-#define PREF_VST_BLOCK_SIZE "vst_block_size"
-#define PREF_VST_AUTO_FOCUS "vst_auto_focus"
 
 
 using Lock = std::unique_lock<std::recursive_mutex>;
@@ -236,17 +232,6 @@ static std::string getDeviceId() {
     return getPreferenceString<std::string>(prefs, PREF_DEVICE_ID, "");
 }
 
-static std::string getVstConfigPath() {
-    std::string path = "";
-    char* appdata = nullptr;
-    size_t len = 0;
-    if (_dupenv_s(&appdata, &len, "APPDATA") == 0 && appdata != nullptr) {
-        path = std::string(appdata) + "\\musikcube\\wasapiexclusive_vst.toml";
-        free(appdata);
-    }
-    return path;
-}
-
 class WasapiExclusiveDevice : public musik::core::sdk::IDevice {
     public:
         WasapiExclusiveDevice(const std::string& id, const std::string& name) {
@@ -299,7 +284,7 @@ extern "C" __declspec(dllexport) musik::core::sdk::ISchema* GetSchema() {
     schema->AddEnum("---", { "---" }, "---");
 
     // 5. Soxr general settings
-    schema->AddEnum(PREF_SOXR_OVERSAMPLING, { "No Scaling", "2x", "4x", "8x", "16x", "Max (Integer Scaling)", "Max (Highest Supported)" }, "No Scaling");
+    schema->AddEnum(PREF_SOXR_OVERSAMPLING, { "No Scaling", "2x", "4x", "8x", "16x", "32x", "Max (Integer Scaling)", "Max (Highest Supported)" }, "No Scaling");
     schema->AddEnum(PREF_SOXR_PRESET, { "Quick", "Low", "Medium", "High (Default)", "Very High", "Custom" }, "High (Default)");
 
     // 6. Custom Separator
@@ -311,12 +296,6 @@ extern "C" __declspec(dllexport) musik::core::sdk::ISchema* GetSchema() {
     schema->AddDouble(PREF_SOXR_CUSTOM_PASSBAND_END, 0.913, 3, 0.5, 0.99);
     schema->AddDouble(PREF_SOXR_CUSTOM_STOPBAND_BEGIN, 1.0, 3, 1.0, 1.2);
     schema->AddBool(PREF_SOXR_CUSTOM_DOUBLE_PRECISION, false);
-
-    // 8. VST Host Settings
-    schema->AddEnum("--- VST3 Host ---", { "---" }, "---");
-    schema->AddBool(PREF_VST_ENABLED, true);
-    schema->AddEnum(PREF_VST_BLOCK_SIZE, { "512", "1024", "2048", "4096", "Passthrough" }, "1024");
-    schema->AddBool(PREF_VST_AUTO_FOCUS, false);
 
     return schema;
 }
@@ -434,8 +413,6 @@ WasapiExclusiveOut::WasapiExclusiveOut()
 , cachedCustomPassband(0.0)
 , cachedCustomStopband(0.0)
 , cachedCustomDoublePrec(false)
-, cachedVstEnabled(true)
-, cachedVstBlockSize("1024")
 , resampler(nullptr)
 , deviceChanged(false)
 , mmcssHandle(nullptr)
@@ -542,9 +519,6 @@ void WasapiExclusiveOut::Stop() {
     Lock lock(this->stateMutex);
     this->Reset();
     this->pausedUnplayedBuffer.clear();
-    if (this->vstChain) {
-        this->vstChain->Reset();
-    }
 }
 
 void WasapiExclusiveOut::Drain() {
@@ -565,10 +539,6 @@ void WasapiExclusiveOut::Drain() {
                             float* chunkSrc = this->stagingBuffer.data();
                             UINT32 chunkSize = this->outputBufferFrames;
                             UINT32 chunkSamples = chunkSize * currentChannels;
-                            bool vstEnabled = ::prefs && prefs->GetBool(PREF_VST_ENABLED, true);
-                            if (vstEnabled && this->vstChain) {
-                                this->vstChain->Process(chunkSrc, chunkSize, currentChannels, 0);
-                            }
                             float vol = (float)this->volume * this->headroomMultiplier;
                             if (this->targetFormatType == FormatFloat32) {
                                 float* dst = (float*) data;
@@ -716,34 +686,6 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
         samples = framesToWrite * 2;
     }
 
-    // Step 2: Initialize VST configuration
-    bool vstEnabled = ::prefs && prefs->GetBool(PREF_VST_ENABLED, true);
-    if (vstEnabled) {
-        if (!this->vstChain) {
-            std::string tomlPath = getVstConfigPath();
-            this->vstChain = std::make_unique<VstChain>(tomlPath);
-        }
-    } else {
-        if (this->vstChain) {
-            this->vstChain.reset();
-        }
-    }
-
-    int activeBlockSize = 1024;
-    if (::prefs) {
-        std::string bsStr = getPreferenceString<std::string>(prefs, PREF_VST_BLOCK_SIZE, "1024");
-        if (bsStr == "512") activeBlockSize = 512;
-        else if (bsStr == "1024") activeBlockSize = 1024;
-        else if (bsStr == "2048") activeBlockSize = 2048;
-        else if (bsStr == "4096") activeBlockSize = 4096;
-        else if (bsStr == "Passthrough") activeBlockSize = (int)framesToWrite;
-    }
-    if (activeBlockSize <= 0) activeBlockSize = 1024;
-
-    if (vstEnabled && (this->vstChain->GetCurrentSampleRate() != this->configuredSampleRate || this->vstChain->GetCurrentBlockSize() != activeBlockSize)) {
-        this->vstChain->SetSampleRateAndBlockSize(this->configuredSampleRate, activeBlockSize);
-    }
-
     // Step 2.5: If we have preserved unplayed frames from a pause with release_device_on_pause,
     // write them to the hardware buffer first before processing incoming buffers.
     if (!this->pausedUnplayedBuffer.empty()) {
@@ -788,10 +730,7 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
                 }
             } else {
                 while (offset < totalUnplayedFrames && this->state == StatePlaying) {
-                    UINT32 chunkSize = (UINT32)(totalUnplayedFrames - offset);
-                    if (chunkSize > (UINT32)activeBlockSize) {
-                        chunkSize = (UINT32)activeBlockSize;
-                    }
+                    UINT32 chunkSize = (std::min)((UINT32)(totalUnplayedFrames - offset), this->outputBufferFrames);
 
                     while (this->state == StatePlaying) {
                         UINT32 padding = 0;
@@ -868,10 +807,6 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
             UINT32 chunkSize = this->outputBufferFrames;
             UINT32 chunkSamples = chunkSize * currentChannels;
 
-            if (vstEnabled && this->vstChain) {
-                this->vstChain->Process(chunkSrc, chunkSize, currentChannels, 0);
-            }
-
             float vol = (float)this->volume * this->headroomMultiplier;
 
             if (this->targetFormatType == FormatFloat32) {
@@ -942,8 +877,7 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
         // Polling mode: Loop and process chunks paced by hardware DAC
         UINT32 offsetFrames = 0;
         while (offsetFrames < framesToWrite && this->state == StatePlaying) {
-            UINT32 chunkSize = framesToWrite - offsetFrames;
-            if (chunkSize > (UINT32)activeBlockSize) chunkSize = (UINT32)activeBlockSize;
+            UINT32 chunkSize = (std::min)((UINT32)(framesToWrite - offsetFrames), this->outputBufferFrames);
 
             // Block thread until DAC has space for chunkSize frames
             while (this->state == StatePlaying) {
@@ -964,10 +898,6 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
 
             float* chunkSrc = src + (offsetFrames * currentChannels);
             UINT32 chunkSamples = chunkSize * currentChannels;
-
-            if (vstEnabled && this->vstChain) {
-                this->vstChain->Process(chunkSrc, chunkSize, currentChannels, 0); // targetBlockSize=0 disables internal chunking
-            }
 
             BYTE *data = nullptr;
             if (this->renderClient->GetBuffer(chunkSize, &data) == S_OK) {
@@ -1049,7 +979,6 @@ void WasapiExclusiveOut::Reset() {
     this->stagingBuffer.clear();
     this->resampleBuffer.clear();
     this->resampleFifo.clear();
-    this->vstBlockBuffer.clear();
     this->stereoBuffer.clear();
     this->recentOutputBuffer.clear();
 
@@ -1436,8 +1365,6 @@ bool WasapiExclusiveOut::CheckPreferencesChanged() {
     double customPassband = prefs ? prefs->GetDouble(PREF_SOXR_CUSTOM_PASSBAND_END, 0.913) : 0.913;
     double customStopband = prefs ? prefs->GetDouble(PREF_SOXR_CUSTOM_STOPBAND_BEGIN, 1.0) : 1.0;
     bool customDoublePrec = prefs ? prefs->GetBool(PREF_SOXR_CUSTOM_DOUBLE_PRECISION, false) : false;
-    bool currentVstEnabled = prefs ? prefs->GetBool(PREF_VST_ENABLED, true) : true;
-    std::string currentVstBlockSize = getPreferenceString<std::string>(prefs, PREF_VST_BLOCK_SIZE, "1024");
 
     if (this->cachedOversampling != currentOversampling ||
         this->cachedSoxrPreset != currentPreset ||
@@ -1447,9 +1374,7 @@ bool WasapiExclusiveOut::CheckPreferencesChanged() {
         this->cachedCustomPhase != customPhase ||
         this->cachedCustomPassband != customPassband ||
         this->cachedCustomStopband != customStopband ||
-        this->cachedCustomDoublePrec != customDoublePrec ||
-        this->cachedVstEnabled != currentVstEnabled ||
-        this->cachedVstBlockSize != currentVstBlockSize)
+        this->cachedCustomDoublePrec != customDoublePrec)
     {
         this->cachedOversampling = currentOversampling;
         this->cachedSoxrPreset = currentPreset;
@@ -1460,8 +1385,6 @@ bool WasapiExclusiveOut::CheckPreferencesChanged() {
         this->cachedCustomPassband = customPassband;
         this->cachedCustomStopband = customStopband;
         this->cachedCustomDoublePrec = customDoublePrec;
-        this->cachedVstEnabled = currentVstEnabled;
-        this->cachedVstBlockSize = currentVstBlockSize;
         return true;
     }
     return false;
@@ -1629,7 +1552,7 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
 
     if (oversampling == "Max (Highest Supported)") {
         std::vector<DWORD> highRates = {
-            768000UL, 705600UL, 384000UL, 352800UL, 192000UL, 176400UL, 96000UL, 88200UL, 48000UL, 44100UL
+            1536000UL, 1411200UL, 768000UL, 705600UL, 384000UL, 352800UL, 192000UL, 176400UL, 96000UL, 88200UL, 48000UL, 44100UL
         };
         for (DWORD r : highRates) {
             ratesToTry.push_back(r);
@@ -1638,7 +1561,7 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
         ratesToTry.push_back((DWORD)mixFormatSampleRate);
     }
     else if (oversampling == "Max (Integer Scaling)") {
-        std::vector<DWORD> multiples = { 16, 8, 4, 2, 1 };
+        std::vector<DWORD> multiples = { 32, 16, 8, 4, 2, 1 };
         for (DWORD m : multiples) {
             ratesToTry.push_back(nativeRate * m);
         }
@@ -1653,6 +1576,7 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
         else if (oversampling == "4x") mult = 4;
         else if (oversampling == "8x") mult = 8;
         else if (oversampling == "16x") mult = 16;
+        else if (oversampling == "32x") mult = 32;
 
         if (mult > 1) {
             ratesToTry.push_back(nativeRate * mult);
@@ -2010,48 +1934,7 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
     }
     this->headroomMultiplier = (float)std::pow(10.0, headroomDb / 20.0);
 
-    // 2. Instantiate and configure VST host BEFORE starting the hardware audio client.
-    // Loading VST plugins, restoring plugin states, and configuring sample rate can take
-    // hundreds of milliseconds or even seconds (especially on cold start). If audioClient
-    // was already running, the hardware buffer would completely underflow during VST load,
-    // causing severe audio dropouts, desynchronization, or slowed playback on the first track.
-    bool vstEnabled = ::prefs && prefs->GetBool(PREF_VST_ENABLED, true);
-    if (vstEnabled) {
-        if (!this->vstChain) {
-            std::string tomlPath = getVstConfigPath();
-            LogInfo("[VST] Instantiating VstChain from " + tomlPath);
-            this->vstChain = std::make_unique<VstChain>(tomlPath);
-        }
-        int activeBlockSize = 1024;
-        if (::prefs) {
-            std::string bsStr = getPreferenceString<std::string>(prefs, PREF_VST_BLOCK_SIZE, "1024");
-            if (bsStr == "512") activeBlockSize = 512;
-            else if (bsStr == "1024") activeBlockSize = 1024;
-            else if (bsStr == "2048") activeBlockSize = 2048;
-            else if (bsStr == "4096") activeBlockSize = 4096;
-            else if (bsStr == "Passthrough") {
-                UINT32 inputFrames = buffer->Samples() / buffer->Channels();
-                if (this->configuredSampleRate != buffer->SampleRate()) {
-                    activeBlockSize = (int)((double)inputFrames * (double)this->configuredSampleRate / (double)buffer->SampleRate());
-                } else {
-                    activeBlockSize = (int)inputFrames;
-                }
-            }
-        }
-        if (activeBlockSize <= 0) activeBlockSize = 1024;
-
-        if (this->vstChain->GetCurrentSampleRate() != this->configuredSampleRate || 
-            this->vstChain->GetCurrentBlockSize() != activeBlockSize) 
-        {
-            this->vstChain->SetSampleRateAndBlockSize(this->configuredSampleRate, activeBlockSize);
-        }
-    } else {
-        if (this->vstChain) {
-            this->vstChain.reset();
-        }
-    }
-
-    // 3. Prefill initial silence packet before starting hardware stream in event mode.
+    // 2. Prefill initial silence packet before starting hardware stream in event mode.
     // Per Microsoft WASAPI specification, exclusive event-driven rendering streams MUST
     // prefill the buffer before calling IAudioClient::Start(), otherwise the hardware
     // loops uninitialized memory or fails to signal the event callback.

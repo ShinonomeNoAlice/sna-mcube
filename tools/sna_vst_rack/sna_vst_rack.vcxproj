@@ -1,0 +1,170 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="14.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{D1F498A3-3E41-477C-B831-2745A170F6B9}</ProjectGuid>
+    <RootNamespace>sna_vst_rack</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <PlatformToolset Condition="'$(PlatformToolset)' == '' and '$(DefaultPlatformToolset)' != ''">$(DefaultPlatformToolset)</PlatformToolset>
+    <PlatformToolset Condition="'$(PlatformToolset)' == ''">v143</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)'=='Release'" Label="Configuration">
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)'=='Debug'" Label="Configuration">
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <WholeProgramOptimization>false</WholeProgramOptimization>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings">
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup>
+    <SolutionDir Condition="'$(SolutionDir)' == ''">$(ProjectDir)..\..\</SolutionDir>
+    <OutDir>$(SolutionDir)build\bin\$(Platform)\$(Configuration)\tools\sna_vst_rack\</OutDir>
+    <IntDir>$(SolutionDir)build\obj\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <AdditionalIncludeDirectories>../../submodules/musikcube/src/3rdparty/win32_include;../../submodules/musikcube/src/3rdparty/win32_src/pdcurses;../../submodules/musikcube/src/3rdparty/include;../../submodules/tomlplusplus;../../submodules/vst3sdk;../../submodules/soxr/src;../../;src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <WarningLevel>Level3</WarningLevel>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'">
+    <ClCompile>
+      <Optimization>Disabled</Optimization>
+      <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
+      <PreprocessorDefinitions>WIN32;_DEBUG;_CONSOLE;PDC_DISABLE_MULTIBYTE;PDC_FORCE_UTF8;PDC_WIDE;_CRT_SECURE_NO_DEPRECATE;PDCURSES_WINCON;SOXR_DLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalDependencies>winmm.lib;avrt.lib;ole32.lib;user32.lib;gdi32.lib;shell32.lib;advapi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+    <PostBuildEvent>
+      <Command>xcopy /Y /D "$(ProjectDir)..\..\3rdparty\soxr\build\bin\$(Platform)\$(Configuration)\plugins\soxr.dll" "$(OutDir)"</Command>
+    </PostBuildEvent>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'">
+    <ClCompile>
+      <Optimization>MaxSpeed</Optimization>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <PreprocessorDefinitions>WIN32;NDEBUG;_CONSOLE;PDC_DISABLE_MULTIBYTE;PDC_FORCE_UTF8;PDC_WIDE;_CRT_SECURE_NO_DEPRECATE;PDCURSES_WINCON;SOXR_DLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <OptimizeReferences>true</OptimizeReferences>
+      <GenerateDebugInformation>false</GenerateDebugInformation>
+      <AdditionalDependencies>winmm.lib;avrt.lib;ole32.lib;user32.lib;gdi32.lib;shell32.lib;advapi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+    <PostBuildEvent>
+      <Command>xcopy /Y /D "$(ProjectDir)..\..\3rdparty\soxr\build\bin\$(Platform)\$(Configuration)\plugins\soxr.dll" "$(OutDir)"</Command>
+    </PostBuildEvent>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="src\main.cpp" />
+    <ClCompile Include="src\RackAudioEngine.cpp" />
+    <ClCompile Include="src\RackTui.cpp" />
+    <ClCompile Include="src\PresetManager.cpp" />
+    <ClCompile Include="src\ThemeEngine.cpp" />
+    <ClCompile Include="src\VstHost.cpp" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\addch.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\addchstr.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\addstr.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\attr.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\beep.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\bkgd.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\border.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\clear.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\color.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\debug.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\delch.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\deleteln.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\getch.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\getstr.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\getyx.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\inch.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\inchstr.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\initscr.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\inopts.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\insch.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\insstr.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\instr.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\kernel.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\keyname.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\mouse.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\move.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\outopts.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\overlay.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\pad.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\panel.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\pdcwincon.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\printw.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\refresh.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\scanw.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\scroll.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\scr_dump.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\slk.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\termattr.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\touch.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\util.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\window.c" />
+    <ClCompile Include="..\..\submodules\vst3sdk\public.sdk\source\vst\hosting\module.cpp" />
+    <ClCompile Include="..\..\submodules\vst3sdk\public.sdk\source\vst\hosting\module_win32.cpp" />
+    <ClCompile Include="..\..\submodules\vst3sdk\public.sdk\source\vst\hosting\hostclasses.cpp" />
+    <ClCompile Include="..\..\submodules\vst3sdk\public.sdk\source\vst\hosting\plugprovider.cpp" />
+    <ClCompile Include="..\..\submodules\vst3sdk\public.sdk\source\vst\hosting\connectionproxy.cpp" />
+    <ClCompile Include="..\..\submodules\vst3sdk\public.sdk\source\vst\hosting\processdata.cpp" />
+    <ClCompile Include="..\..\submodules\vst3sdk\public.sdk\source\vst\hosting\parameterchanges.cpp" />
+    <ClCompile Include="..\..\submodules\vst3sdk\public.sdk\source\vst\hosting\eventlist.cpp" />
+    <ClCompile Include="..\..\submodules\vst3sdk\public.sdk\source\vst\hosting\pluginterfacesupport.cpp" />
+    <ClCompile Include="..\..\submodules\vst3sdk\public.sdk\source\vst\utility\stringconvert.cpp" />
+    <ClCompile Include="..\..\submodules\vst3sdk\public.sdk\source\common\commonstringconvert.cpp" />
+    <ClCompile Include="..\..\submodules\vst3sdk\public.sdk\source\common\threadchecker_win32.cpp" />
+    <ClCompile Include="..\..\submodules\vst3sdk\pluginterfaces\base\funknown.cpp" />
+    <ClCompile Include="..\..\submodules\vst3sdk\pluginterfaces\base\coreiids.cpp" />
+    <ClCompile Include="..\..\submodules\vst3sdk\public.sdk\source\vst\vstinitiids.cpp" />
+    <ClCompile Include="..\..\submodules\vst3sdk\public.sdk\source\common\commoniids.cpp" />
+    <ClCompile Include="..\..\submodules\vst3sdk\public.sdk\source\vst\vstpresetfile.cpp" />
+    <ClCompile Include="..\..\submodules\vst3sdk\base\source\fbuffer.cpp" />
+    <ClCompile Include="..\..\submodules\vst3sdk\base\source\fstring.cpp" />
+    <ClCompile Include="..\..\submodules\vst3sdk\base\source\fdebug.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="src\RackAudioEngine.h" />
+    <ClInclude Include="src\RackTui.h" />
+    <ClInclude Include="src\PresetManager.h" />
+    <ClInclude Include="src\ThemeEngine.h" />
+    <ClInclude Include="src\VstHost.h" />
+    <ClInclude Include="..\..\plugins\common\shm_protocol.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\3rdparty\soxr\soxr.vcxproj">
+      <Project>{A92A2666-4C2D-43AA-8CDB-4158C66C8779}</Project>
+      <Name>soxr</Name>
+    </ProjectReference>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

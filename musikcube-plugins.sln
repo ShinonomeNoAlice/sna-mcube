@@ -8,6 +8,10 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "wasapiexclusiveout", "plugi
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "wasapi_em_tester", "tools\wasapi_em_tester\wasapi_em_tester.vcxproj", "{7FBD8780-A148-4AB5-BAED-496D6453CA78}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "snavstrackout", "plugins\snavstrackout\snavstrackout.vcxproj", "{C25A0F7E-1A2B-4C3D-8E4F-5A6B7C8D9E0F}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "sna_vst_rack", "tools\sna_vst_rack\sna_vst_rack.vcxproj", "{D1F498A3-3E41-477C-B831-2745A170F6B9}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Win32 = Debug|Win32
@@ -40,6 +44,22 @@ Global
 		{7FBD8780-A148-4AB5-BAED-496D6453CA78}.Release|Win32.Build.0 = Release|x64
 		{7FBD8780-A148-4AB5-BAED-496D6453CA78}.Release|x64.ActiveCfg = Release|x64
 		{7FBD8780-A148-4AB5-BAED-496D6453CA78}.Release|x64.Build.0 = Release|x64
+		{C25A0F7E-1A2B-4C3D-8E4F-5A6B7C8D9E0F}.Debug|Win32.ActiveCfg = Debug|x64
+		{C25A0F7E-1A2B-4C3D-8E4F-5A6B7C8D9E0F}.Debug|Win32.Build.0 = Debug|x64
+		{C25A0F7E-1A2B-4C3D-8E4F-5A6B7C8D9E0F}.Debug|x64.ActiveCfg = Debug|x64
+		{C25A0F7E-1A2B-4C3D-8E4F-5A6B7C8D9E0F}.Debug|x64.Build.0 = Debug|x64
+		{C25A0F7E-1A2B-4C3D-8E4F-5A6B7C8D9E0F}.Release|Win32.ActiveCfg = Release|x64
+		{C25A0F7E-1A2B-4C3D-8E4F-5A6B7C8D9E0F}.Release|Win32.Build.0 = Release|x64
+		{C25A0F7E-1A2B-4C3D-8E4F-5A6B7C8D9E0F}.Release|x64.ActiveCfg = Release|x64
+		{C25A0F7E-1A2B-4C3D-8E4F-5A6B7C8D9E0F}.Release|x64.Build.0 = Release|x64
+		{D1F498A3-3E41-477C-B831-2745A170F6B9}.Debug|Win32.ActiveCfg = Debug|x64
+		{D1F498A3-3E41-477C-B831-2745A170F6B9}.Debug|Win32.Build.0 = Debug|x64
+		{D1F498A3-3E41-477C-B831-2745A170F6B9}.Debug|x64.ActiveCfg = Debug|x64
+		{D1F498A3-3E41-477C-B831-2745A170F6B9}.Debug|x64.Build.0 = Debug|x64
+		{D1F498A3-3E41-477C-B831-2745A170F6B9}.Release|Win32.ActiveCfg = Release|x64
+		{D1F498A3-3E41-477C-B831-2745A170F6B9}.Release|Win32.Build.0 = Release|x64
+		{D1F498A3-3E41-477C-B831-2745A170F6B9}.Release|x64.ActiveCfg = Release|x64
+		{D1F498A3-3E41-477C-B831-2745A170F6B9}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

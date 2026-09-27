@@ -50,7 +50,6 @@
 using namespace musik::core::sdk;
 
 class NotificationClient;
-class VstChain;
 
 class WasapiExclusiveOut : public IOutput {
     public:
@@ -126,14 +125,11 @@ class WasapiExclusiveOut : public IOutput {
         double cachedCustomPassband;
         double cachedCustomStopband;
         bool cachedCustomDoublePrec;
-        bool cachedVstEnabled;
-        std::string cachedVstBlockSize;
         float headroomMultiplier;
         void* resampler;
         std::vector<float> resampleBuffer;
         std::vector<float> resampleFifo;
         std::vector<float> stagingBuffer;
-        std::vector<float> vstBlockBuffer;
         std::vector<float> stereoBuffer;
         std::vector<uint8_t> recentOutputBuffer;
         std::vector<uint8_t> pausedUnplayedBuffer;
@@ -141,6 +137,5 @@ class WasapiExclusiveOut : public IOutput {
         bool deviceChanged;
         HANDLE mmcssHandle;
         HANDLE hAudioEvent;
-        std::unique_ptr<VstChain> vstChain;
         std::recursive_mutex stateMutex;
 };
