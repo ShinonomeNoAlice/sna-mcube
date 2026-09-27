@@ -34,6 +34,29 @@ ThemeEngine::ThemeEngine() {
 }
 
 void ThemeEngine::RegisterBuiltinThemes() {
+    // 0. Dark Modern (default, matching polished ASCII mock)
+    ThemeDefinition darkModern;
+    darkModern.name = "Dark Modern";
+    darkModern.author = "sna-vst-rack";
+    darkModern.colors[ColorRole::Background] = HexToColorDef("#151a21", COLOR_BLACK);
+    darkModern.colors[ColorRole::Border] = HexToColorDef("#3e4756", COLOR_WHITE);
+    darkModern.colors[ColorRole::BorderActive] = HexToColorDef("#56b6c2", COLOR_CYAN);
+    darkModern.colors[ColorRole::TextNormal] = HexToColorDef("#c8d0e0", COLOR_WHITE);
+    darkModern.colors[ColorRole::TextDim] = HexToColorDef("#5c6779", COLOR_BLACK + 8);
+    darkModern.colors[ColorRole::TextHighlight] = HexToColorDef("#ffffff", COLOR_WHITE);
+    darkModern.colors[ColorRole::SelectionBar] = HexToColorDef("#98c379", COLOR_GREEN);
+    darkModern.colors[ColorRole::SelectionText] = HexToColorDef("#ffffff", COLOR_WHITE);
+    darkModern.colors[ColorRole::StatusOk] = HexToColorDef("#98c379", COLOR_GREEN);
+    darkModern.colors[ColorRole::StatusWarning] = HexToColorDef("#e5c07b", COLOR_YELLOW);
+    darkModern.colors[ColorRole::StatusBypass] = HexToColorDef("#5c6779", COLOR_BLACK + 8);
+    darkModern.colors[ColorRole::MeterNominal] = HexToColorDef("#98c379", COLOR_GREEN);
+    darkModern.colors[ColorRole::MeterWarm] = HexToColorDef("#e5c07b", COLOR_YELLOW);
+    darkModern.colors[ColorRole::MeterClipISP] = HexToColorDef("#e06c75", COLOR_RED);
+    darkModern.colors[ColorRole::MeterPeakHold] = HexToColorDef("#ffffff", COLOR_WHITE);
+    darkModern.colors[ColorRole::HotkeyKey] = HexToColorDef("#56b6c2", COLOR_CYAN);
+    darkModern.colors[ColorRole::HotkeyDesc] = HexToColorDef("#abb2bf", COLOR_WHITE);
+    availableThemes[darkModern.name] = darkModern;
+
     // 1. Catppuccin Mocha
     ThemeDefinition mocha;
     mocha.name = "Catppuccin Mocha";
@@ -119,7 +142,8 @@ void ThemeEngine::ScanThemesDirectory() {
         "../themes",
         (exeDir / "themes").string(),
         (exeDir / ".." / "themes").string(),
-        (exeDir / ".." / ".." / ".." / ".." / ".." / "themes").string()
+        (exeDir / ".." / ".." / ".." / ".." / ".." / "themes").string(),
+        (exeDir / ".." / ".." / ".." / ".." / ".." / ".." / "themes").string()
     };
     for (const auto& dirPath : searchPaths) {
         if (!fs::exists(dirPath)) continue;
@@ -165,12 +189,14 @@ void ThemeEngine::ScanThemesDirectory() {
 }
 
 void ThemeEngine::Initialize() {
-    if (!has_colors()) {
-        start_color();
-    }
-    this->canChangeColors = (can_change_color() == TRUE);
     ScanThemesDirectory();
-    SetupCursesPalette();
+    if (stdscr != nullptr) {
+        if (!has_colors()) {
+            start_color();
+        }
+        this->canChangeColors = (can_change_color() == TRUE);
+        SetupCursesPalette();
+    }
 }
 
 void ThemeEngine::SetupCursesPalette() {
@@ -183,19 +209,17 @@ void ThemeEngine::SetupCursesPalette() {
 
     const ThemeDefinition& theme = it->second;
 
-    short colorOffset = 32;
-    short pairIndex = 1;
+    use_default_colors();
 
-    short bgId = COLOR_BLACK;
     auto bgIt = theme.colors.find(ColorRole::Background);
     if (bgIt != theme.colors.end()) {
         if (this->canChangeColors) {
-            bgId = colorOffset++;
-            init_color(bgId, bgIt->second.r, bgIt->second.g, bgIt->second.b);
-        } else {
-            bgId = bgIt->second.ansiIndex;
+            init_color(COLOR_BLACK, bgIt->second.r, bgIt->second.g, bgIt->second.b);
         }
     }
+
+    short colorOffset = 16;
+    short pairIndex = 1;
 
     for (int r = 0; r < static_cast<int>(ColorRole::Count); ++r) {
         ColorRole role = static_cast<ColorRole>(r);
@@ -203,32 +227,15 @@ void ThemeEngine::SetupCursesPalette() {
         if (colIt == theme.colors.end()) continue;
 
         short fgId = colIt->second.ansiIndex;
-        short curBg = bgId;
-
         if (this->canChangeColors) {
             fgId = colorOffset++;
             init_color(fgId, colIt->second.r, colIt->second.g, colIt->second.b);
         }
 
-        if (role == ColorRole::SelectionBar) {
-            // For selection bar, invert fg and bg
-            curBg = fgId;
-            auto selTextIt = theme.colors.find(ColorRole::SelectionText);
-            if (selTextIt != theme.colors.end()) {
-                if (this->canChangeColors) {
-                    short stId = colorOffset++;
-                    init_color(stId, selTextIt->second.r, selTextIt->second.g, selTextIt->second.b);
-                    fgId = stId;
-                } else {
-                    fgId = selTextIt->second.ansiIndex;
-                }
-            } else {
-                fgId = COLOR_BLACK;
-            }
-        }
-
         short p = pairIndex++;
-        init_pair(p, fgId, curBg);
+        // Use -1 (default background) so text and symbols render cleanly
+        // on top of the window's dark background without opaque block bleeding
+        init_pair(p, fgId, -1);
         pairMap[r] = p;
     }
 }

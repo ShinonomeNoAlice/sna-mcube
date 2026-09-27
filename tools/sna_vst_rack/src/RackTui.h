@@ -32,6 +32,8 @@ public:
     void Initialize();
     void Run();
     void Shutdown();
+    void OnWindowResized();
+    static void PdcWinguiResizeCallback();
 
 private:
     RackTui();
@@ -46,7 +48,7 @@ private:
     void DrawStatusLine(int curY, int width);
     void DrawHotkeyBar(int curY, int width);
 
-    void DrawMeter(WINDOW* win, int y, int x, float peakDb, float rmsDb, float ispDb, float peakHoldDb, int totalWidth, bool isSelected);
+    void DrawMeter(WINDOW* win, int y, int x, float peakDb, float rmsDb, float ispDb, float peakHoldDb, bool isSelected);
 
     void RenderPresetModal(int width, int height);
     void RenderThemeModal(int width, int height);

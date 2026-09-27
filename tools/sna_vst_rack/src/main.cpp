@@ -1,10 +1,69 @@
 #include <windows.h>
+#include <shellapi.h>
+#include <io.h>
+#include <fcntl.h>
 #include <iostream>
+#include <vector>
+#include <string>
 #include "RackAudioEngine.h"
 #include "PresetManager.h"
 #include "RackTui.h"
 
+int real_main(int argc, char* argv[]);
+
+#if defined(WIN32) && !defined(PDCURSES_WINCON)
+int APIENTRY WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpszCmdLine, int nCmdShow) {
+    int argc = 0;
+    wchar_t** wargv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    std::vector<std::string> args;
+    std::vector<char*> argv;
+    if (wargv) {
+        for (int i = 0; i < argc; ++i) {
+            int len = WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, nullptr, 0, nullptr, nullptr);
+            std::string s(len > 1 ? len - 1 : 0, '\0');
+            if (len > 1) {
+                WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, &s[0], len, nullptr, nullptr);
+            }
+            args.push_back(s);
+        }
+        LocalFree(wargv);
+    }
+    for (auto& s : args) argv.push_back(&s[0]);
+    argv.push_back(nullptr);
+
+    // If running with CLI flags like --help, -v, --test:
+    if (argc > 1) {
+        HANDLE hStdOut = GetStdHandle(STD_OUTPUT_HANDLE);
+        DWORD fileType = (hStdOut != INVALID_HANDLE_VALUE && hStdOut != nullptr) ? GetFileType(hStdOut) : FILE_TYPE_UNKNOWN;
+        if (fileType == FILE_TYPE_DISK || fileType == FILE_TYPE_PIPE) {
+            int fd = _open_osfhandle((intptr_t)hStdOut, _O_TEXT);
+            if (fd >= 0) {
+                FILE* fp = _fdopen(fd, "w");
+                if (fp) {
+                    *stdout = *fp;
+                    setvbuf(stdout, nullptr, _IONBF, 0);
+                }
+            }
+        } else if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+            FILE* fp = nullptr;
+            freopen_s(&fp, "CONOUT$", "w", stdout);
+            freopen_s(&fp, "CONOUT$", "w", stderr);
+            freopen_s(&fp, "CONIN$", "r", stdin);
+            setvbuf(stdout, nullptr, _IONBF, 0);
+            setvbuf(stderr, nullptr, _IONBF, 0);
+        }
+        std::ios::sync_with_stdio(true);
+    }
+
+    return real_main(argc, argv.data());
+}
+#else
 int main(int argc, char* argv[]) {
+    return real_main(argc, argv);
+}
+#endif
+
+int real_main(int argc, char* argv[]) {
     // Enable UTF-8 console output for crisp Unicode characters and boxes
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);

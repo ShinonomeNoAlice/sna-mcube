@@ -2,6 +2,7 @@
 #include <sstream>
 #include <iomanip>
 #include <algorithm>
+#include <dwmapi.h>
 
 RackTui& RackTui::Instance() {
     static RackTui sInstance;
@@ -11,7 +12,26 @@ RackTui& RackTui::Instance() {
 RackTui::RackTui() {
 }
 
+void RackTui::PdcWinguiResizeCallback() {
+    RackTui::Instance().OnWindowResized();
+}
+
+void RackTui::OnWindowResized() {
+    resize_term(0, 0);
+    clearok(curscr, TRUE);
+    Render();
+}
+
 void RackTui::Initialize() {
+#if defined(PDCURSES_WINGUI) && !defined(PDCURSES_WINCON)
+    PDC_set_resize_limits(16, 200, 80, 400);
+    resize_term(22, 98);
+    PDC_set_default_menu_visibility(0);
+    PDC_set_preferred_fontface(L"Consolas");
+    PDC_set_title("sna-vst-rack");
+    PDC_set_window_resized_callback(&RackTui::PdcWinguiResizeCallback);
+#endif
+
     WINDOW* scr = initscr();
     if (!scr) {
         isRunning.store(false);
@@ -22,6 +42,25 @@ void RackTui::Initialize() {
     keypad(stdscr, TRUE);
     curs_set(0);
     nodelay(stdscr, TRUE);
+
+#if defined(PDCURSES_WINGUI) && !defined(PDCURSES_WINCON)
+    // Configure Immersive Dark Mode for window titlebar
+    DWORD dwProcId = GetCurrentProcessId();
+    HWND cur = GetTopWindow(GetDesktopWindow());
+    while (cur) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(cur, &pid);
+        if (pid == dwProcId) {
+            wchar_t buf[256];
+            if (GetClassNameW(cur, buf, 256) && wcscmp(buf, L"Curses_App") == 0) {
+                BOOL isDarkMode = TRUE;
+                DwmSetWindowAttribute(cur, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &isDarkMode, sizeof(isDarkMode));
+                break;
+            }
+        }
+        cur = GetNextWindow(cur, GW_HWNDNEXT);
+    }
+#endif
 
     ThemeEngine::Instance().Initialize();
 
@@ -74,6 +113,11 @@ void RackTui::Run() {
 }
 
 void RackTui::ProcessInput(int ch) {
+    if (ch == KEY_RESIZE) {
+        OnWindowResized();
+        return;
+    }
+
     if (currentModal != ModalType::None) {
         if (ch == 27) { // ESC
             currentModal = ModalType::None;
@@ -200,129 +244,111 @@ void RackTui::ProcessInput(int ch) {
 void RackTui::DrawBox(WINDOW* win, int startY, int startX, int h, int w, const std::string& title, ColorRole borderRole) {
     ThemeEngine::Instance().ApplyAttr(win, borderRole);
 
-    // Box corners and lines (ASCII / Unicode safe)
-    mvwaddch(win, startY, startX, ACS_ULCORNER);
-    mvwaddch(win, startY, startX + w - 1, ACS_URCORNER);
-    mvwaddch(win, startY + h - 1, startX, ACS_LLCORNER);
-    mvwaddch(win, startY + h - 1, startX + w - 1, ACS_LRCORNER);
+    mvwaddstr(win, startY, startX, u8"┌");
+    mvwaddstr(win, startY, startX + w - 1, u8"┐");
+    mvwaddstr(win, startY + h - 1, startX, u8"└");
+    mvwaddstr(win, startY + h - 1, startX + w - 1, u8"┘");
 
     for (int x = startX + 1; x < startX + w - 1; ++x) {
-        mvwaddch(win, startY, x, ACS_HLINE);
-        mvwaddch(win, startY + h - 1, x, ACS_HLINE);
+        mvwaddstr(win, startY, x, u8"─");
+        mvwaddstr(win, startY + h - 1, x, u8"─");
     }
     for (int y = startY + 1; y < startY + h - 1; ++y) {
-        mvwaddch(win, y, startX, ACS_VLINE);
-        mvwaddch(win, y, startX + w - 1, ACS_VLINE);
+        mvwaddstr(win, y, startX, u8"│");
+        mvwaddstr(win, y, startX + w - 1, u8"│");
     }
 
-    if (!title.empty() && w > static_cast<int>(title.length()) + 4) {
-        mvwprintw(win, startY, startX + 2, " %s ", title.c_str());
+    if (!title.empty() && w > static_cast<int>(title.length()) + 6) {
+        std::string titleStr = " " + title + " ";
+        mvwaddstr(win, startY, startX + 3, titleStr.c_str());
     }
 
     ThemeEngine::Instance().RemoveAttr(win, borderRole);
 }
 
-void RackTui::DrawMeter(WINDOW* win, int y, int x, float peakDb, float /*rmsDb*/, float ispDb, float peakHoldDb, int totalWidth, bool isSelected) {
-    if (totalWidth < 12) return;
+void RackTui::DrawMeter(WINDOW* win, int y, int x, float peakDb, float rmsDb, float ispDb, float peakHoldDb, bool isSelected) {
+    const int nominalWidth = 21;
+    const int ispWidth = 5;
+    const float dbMin = -48.0f;
+    const float dbMax = 0.0f;
 
-    // 80% nominal zone, 20% ISP zone
-    int ispWidth = (std::max)(3, totalWidth / 5);
-    int nominalWidth = totalWidth - ispWidth - 3; // 3 chars for " | "
+    int rmsCells = 0;
+    if (rmsDb > dbMin) {
+        float norm = (std::clamp(rmsDb, dbMin, dbMax) - dbMin) / (dbMax - dbMin);
+        rmsCells = static_cast<int>(std::round(norm * nominalWidth));
+    }
 
-    // Map -48.0 dBFS .. 0.0 dBFS into [0..nominalWidth]
-    float norm = (std::min)(1.0f, (std::max)(0.0f, (peakDb + 48.0f) / 48.0f));
-    int filledNominal = static_cast<int>(std::round(norm * nominalWidth));
+    int peakCells = 0;
+    if (peakDb > dbMin) {
+        float norm = (std::clamp(peakDb, dbMin, dbMax) - dbMin) / (dbMax - dbMin);
+        peakCells = static_cast<int>(std::round(norm * nominalWidth));
+    }
+    if (peakCells < rmsCells) peakCells = rmsCells;
 
-    // Map 0.0 dBFS .. +3.0 dBFS into [0..ispWidth]
-    int filledIsp = 0;
+    int ispCells = 0;
     if (ispDb > 0.0f) {
-        float ispNorm = (std::min)(1.0f, ispDb / 3.0f);
-        filledIsp = static_cast<int>(std::ceil(ispNorm * ispWidth));
+        float norm = (std::min)(1.0f, ispDb / 3.0f);
+        ispCells = (std::max)(1, static_cast<int>(std::ceil(norm * ispWidth)));
     }
 
-    // Peak hold indicator position
-    int holdPos = -1;
-    if (peakHoldDb > -48.0f) {
-        if (peakHoldDb <= 0.0f) {
-            float holdNorm = (peakHoldDb + 48.0f) / 48.0f;
-            holdPos = static_cast<int>(std::round(holdNorm * nominalWidth));
-            if (holdPos >= nominalWidth) holdPos = nominalWidth - 1;
-        } else {
-            float holdIspNorm = (std::min)(1.0f, peakHoldDb / 3.0f);
-            holdPos = nominalWidth + 3 + static_cast<int>(std::round(holdIspNorm * ispWidth));
-            if (holdPos >= totalWidth) holdPos = totalWidth - 1;
-        }
-    }
+    ThemeEngine::Instance().ApplyAttr(win, ColorRole::Border);
+    mvwaddstr(win, y, x, "[");
+    ThemeEngine::Instance().RemoveAttr(win, ColorRole::Border);
 
-    wmove(win, y, x);
-    waddch(win, '[');
-
-    // Draw Nominal segment
+    // Draw nominal zone: RMS = solid, Peak = shaded, remainder = space
     for (int i = 0; i < nominalWidth; ++i) {
-        if (i < filledNominal) {
-            // Check if warm (-6 to 0 dBFS) or nominal (< -6 dBFS)
-            float dbAtCell = -48.0f + (static_cast<float>(i) / nominalWidth) * 48.0f;
-            if (dbAtCell >= -6.0f) {
-                ThemeEngine::Instance().ApplyAttr(win, ColorRole::MeterWarm);
-                waddch(win, ACS_BLOCK);
-                ThemeEngine::Instance().RemoveAttr(win, ColorRole::MeterWarm);
-            } else {
-                ThemeEngine::Instance().ApplyAttr(win, ColorRole::MeterNominal);
-                waddch(win, ACS_BLOCK);
-                ThemeEngine::Instance().RemoveAttr(win, ColorRole::MeterNominal);
-            }
-        } else if (i == holdPos) {
-            ThemeEngine::Instance().ApplyAttr(win, ColorRole::MeterPeakHold);
-            waddch(win, ACS_VLINE);
-            ThemeEngine::Instance().RemoveAttr(win, ColorRole::MeterPeakHold);
+        float cellDb = dbMin + (static_cast<float>(i) / nominalWidth) * (dbMax - dbMin);
+        ColorRole colRole = (cellDb >= -6.0f) ? ColorRole::MeterWarm : ColorRole::MeterNominal;
+
+        if (i < rmsCells) {
+            ThemeEngine::Instance().ApplyAttr(win, colRole);
+            waddstr(win, u8"█");
+            ThemeEngine::Instance().RemoveAttr(win, colRole);
+        } else if (i < peakCells) {
+            ThemeEngine::Instance().ApplyAttr(win, colRole);
+            waddstr(win, u8"░");
+            ThemeEngine::Instance().RemoveAttr(win, colRole);
         } else {
-            ThemeEngine::Instance().ApplyAttr(win, ColorRole::TextDim);
-            waddch(win, ACS_BOARD);
-            ThemeEngine::Instance().RemoveAttr(win, ColorRole::TextDim);
+            waddstr(win, " ");
         }
     }
 
-    // Separator " | "
     ThemeEngine::Instance().ApplyAttr(win, ColorRole::Border);
     waddstr(win, " | ");
     ThemeEngine::Instance().RemoveAttr(win, ColorRole::Border);
 
-    // Draw ISP clip warning segment
     for (int i = 0; i < ispWidth; ++i) {
-        int cellPos = nominalWidth + 3 + i;
-        if (i < filledIsp) {
+        if (i < ispCells) {
             ThemeEngine::Instance().ApplyAttr(win, ColorRole::MeterClipISP);
-            waddch(win, ACS_BLOCK);
-            ThemeEngine::Instance().RemoveAttr(win, ColorRole::MeterClipISP);
-        } else if (cellPos == holdPos) {
-            ThemeEngine::Instance().ApplyAttr(win, ColorRole::MeterClipISP);
-            waddch(win, ACS_VLINE);
+            waddstr(win, u8"█");
             ThemeEngine::Instance().RemoveAttr(win, ColorRole::MeterClipISP);
         } else {
-            ThemeEngine::Instance().ApplyAttr(win, ColorRole::TextDim);
-            waddch(win, ACS_BOARD);
-            ThemeEngine::Instance().RemoveAttr(win, ColorRole::TextDim);
+            waddstr(win, " ");
         }
     }
 
-    waddch(win, ']');
-    if (isSelected && ispDb > 0.0f) {
-        ThemeEngine::Instance().ApplyAttr(win, ColorRole::MeterClipISP);
-        waddstr(win, " < ISP CLIP");
-        ThemeEngine::Instance().RemoveAttr(win, ColorRole::MeterClipISP);
+    ThemeEngine::Instance().ApplyAttr(win, ColorRole::Border);
+    waddstr(win, "]");
+    ThemeEngine::Instance().RemoveAttr(win, ColorRole::Border);
+
+    if (isSelected) {
+        ThemeEngine::Instance().ApplyAttr(win, ColorRole::TextHighlight);
+        waddstr(win, " <");
+        ThemeEngine::Instance().RemoveAttr(win, ColorRole::TextHighlight);
+    } else {
+        waddstr(win, "  ");
     }
 }
 
 void RackTui::DrawHeader(int startY, int width) {
-    wmove(stdscr, startY, 1);
     bool connected = RackAudioEngine::Instance().IsConnectedToMusikcube();
     if (connected) {
-        ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::StatusOk);
-        wprintw(stdscr, " connected to musikcube (SHM: %ls)", sna::ipc::SHM_MAP_NAME);
-        ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::StatusOk);
+        ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextNormal);
+        mvwprintw(stdscr, startY, 1, "connected to musikcube (SHM: %ls)", sna::ipc::SHM_MAP_NAME);
+        ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextNormal);
     } else {
         ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::StatusWarning);
-        wprintw(stdscr, " waiting for musikcube... (SHM: %ls)", sna::ipc::SHM_MAP_NAME);
+        mvwprintw(stdscr, startY, 1, "waiting for musikcube... (SHM: %ls)", sna::ipc::SHM_MAP_NAME);
         ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::StatusWarning);
     }
 }
@@ -339,11 +365,20 @@ void RackTui::DrawDevicePanel(int& curY, int width) {
     double bufMs = RackAudioEngine::Instance().GetDacBufferMs();
 
     int mult = (inRate > 0) ? static_cast<int>(std::round(static_cast<double>(dacRate) / inRate)) : 1;
-    std::string multStr = (mult > 1) ? (" (" + std::to_string(mult) + "x integer)") : "";
+    std::string multStr = (mult > 1) ? (" (Max Integer " + std::to_string(mult) + "x)") : "";
 
+    std::string rateStr = std::to_string(dacRate);
+    int insertPos = static_cast<int>(rateStr.length()) - 3;
+    while (insertPos > 0) {
+        rateStr.insert(insertPos, ",");
+        insertPos -= 3;
+    }
+
+    ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextNormal);
     mvwprintw(stdscr, curY + 1, 3, "Output: %s [WASAPI Exclusive Event-Driven]", devName.c_str());
-    mvwprintw(stdscr, curY + 2, 3, "DAC Rate: %u Hz%s | Format: %s | Buffer: %.1f ms",
-              dacRate, multStr.c_str(), fmtName.c_str(), bufMs);
+    mvwprintw(stdscr, curY + 2, 3, "DAC Rate: %s Hz%s | Format: %s | Buffer: %.1f ms",
+              rateStr.c_str(), multStr.c_str(), fmtName.c_str(), bufMs);
+    ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextNormal);
 
     curY += panelH;
 }
@@ -351,7 +386,7 @@ void RackTui::DrawDevicePanel(int& curY, int width) {
 void RackTui::DrawRackPanel(int& curY, int width, int height) {
     auto* chain = RackAudioEngine::Instance().GetVstChain();
     std::string presetName = chain ? chain->GetCurrentPresetName() : "No Preset";
-    if (presetName.empty()) presetName = "active_chain.toml";
+    if (presetName.empty()) presetName = "iem_mastering.toml";
 
     int panelH = height - curY - 3;
     if (panelH < 6) panelH = 6;
@@ -359,52 +394,60 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
 
     DrawBox(stdscr, curY, 1, panelH, panelW, "active rack: [" + presetName + "]", ColorRole::Border);
 
-    // Table Header
-    mvwprintw(stdscr, curY + 1, 3, "  #   STATE  PLUGIN NAME                      PEAK    RMS     LEVEL METER (0dB | +3dB ISP)");
+    // Table Header aligned with columns
+    ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextDim);
+    mvwprintw(stdscr, curY + 1, 2, "   #  STATE  PLUGIN NAME                   PEAK     RMS   LEVEL METER     ( 0dB | ISP )");
+    ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextDim);
 
     size_t count = chain ? chain->GetPluginCount() : 0;
     int rowY = curY + 2;
-
-    int meterX = 63;
-    int meterWidth = (panelW - 4 > meterX + 12) ? (panelW - 4 - meterX) : 25;
-    if (meterWidth > 35) meterWidth = 35;
 
     for (size_t i = 0; i < count && (rowY < curY + panelH - 1); ++i, ++rowY) {
         auto* plugin = chain->GetPlugin(i);
         if (!plugin) continue;
 
         bool isSel = (static_cast<int>(i) == selectedPluginIndex);
+
+        // Clear row content between borders
+        mvwprintw(stdscr, rowY, 2, "%*s", panelW - 3, "");
+
+        // 1. Marker and Index
         if (isSel) {
-            ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::SelectionBar);
-            // Draw highlight background across line
-            for (int col = 2; col < panelW; ++col) {
-                mvwaddch(stdscr, rowY, col, ' ');
-            }
+            ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextHighlight);
+            mvwprintw(stdscr, rowY, 2, "> %2zu", i + 1);
+            ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextHighlight);
+        } else {
+            ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextDim);
+            mvwprintw(stdscr, rowY, 2, "  %2zu", i + 1);
+            ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextDim);
         }
 
-        mvwprintw(stdscr, rowY, 3, "%s%2zu", isSel ? "> " : "  ", i + 1);
-
+        // 2. State: [ON ], [BYP], [OFF]
         bool loaded = plugin->IsLoaded();
         bool bypassed = plugin->IsBypassed();
         if (!loaded) {
-            if (!isSel) ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::StatusWarning);
-            wprintw(stdscr, "   [OFF]");
-            if (!isSel) ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::StatusWarning);
+            ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::StatusWarning);
+            mvwprintw(stdscr, rowY, 8, "[OFF]");
+            ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::StatusWarning);
         } else if (bypassed) {
-            if (!isSel) ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::StatusBypass);
-            wprintw(stdscr, "   [BYP]");
-            if (!isSel) ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::StatusBypass);
+            ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::StatusBypass);
+            mvwprintw(stdscr, rowY, 8, "[BYP]");
+            ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::StatusBypass);
         } else {
-            if (!isSel) ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::StatusOk);
-            wprintw(stdscr, "   [ON ]");
-            if (!isSel) ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::StatusOk);
+            ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::StatusOk);
+            mvwprintw(stdscr, rowY, 8, "[ON ]");
+            ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::StatusOk);
         }
 
-        // Plugin title (truncated to 28 chars)
+        // 3. Plugin Name (truncated to 26 chars)
         std::string title = plugin->GetWindowTitle();
-        if (title.length() > 28) title = title.substr(0, 25) + "...";
-        mvwprintw(stdscr, rowY, 16, "%-28s", title.c_str());
+        if (title.length() > 26) title = title.substr(0, 23) + "...";
+        ColorRole nameRole = isSel ? ColorRole::TextHighlight : ColorRole::TextNormal;
+        ThemeEngine::Instance().ApplyAttr(stdscr, nameRole);
+        mvwprintw(stdscr, rowY, 15, "%-26s", title.c_str());
+        ThemeEngine::Instance().RemoveAttr(stdscr, nameRole);
 
+        // 4. Telemetry: Peak and RMS
         const auto& tele = plugin->GetTelemetry();
         float peak = tele.peakDb.load(std::memory_order_relaxed);
         float rms = tele.rmsDb.load(std::memory_order_relaxed);
@@ -412,17 +455,16 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
         float hold = tele.peakHoldDb.load(std::memory_order_relaxed);
 
         char peakBuf[16], rmsBuf[16];
-        if (peak > -90.0f) sprintf_s(peakBuf, "%+5.1f dB", peak); else strcpy_s(peakBuf, "   -inf  ");
-        if (rms > -90.0f) sprintf_s(rmsBuf, "%+5.1f dB", rms); else strcpy_s(rmsBuf, "   -inf  ");
+        if (peak > -90.0f) sprintf_s(peakBuf, "%+5.1f dB", peak); else strcpy_s(peakBuf, "        ");
+        if (rms > -90.0f) sprintf_s(rmsBuf, "%+5.1f dB", rms); else strcpy_s(rmsBuf, "       ");
 
-        mvwprintw(stdscr, rowY, 46, "%s %s ", peakBuf, rmsBuf);
+        ThemeEngine::Instance().ApplyAttr(stdscr, isSel ? ColorRole::TextHighlight : ColorRole::TextDim);
+        mvwprintw(stdscr, rowY, 43, "%s", peakBuf);
+        mvwprintw(stdscr, rowY, 52, "%s", rmsBuf);
+        ThemeEngine::Instance().RemoveAttr(stdscr, isSel ? ColorRole::TextHighlight : ColorRole::TextDim);
 
-        if (isSel) {
-            ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::SelectionBar);
-        }
-
-        // Meter drawing
-        DrawMeter(stdscr, rowY, meterX, peak, rms, isp, hold, meterWidth, isSel);
+        // 5. Draw Meter at x=61
+        DrawMeter(stdscr, rowY, 61, peak, rms, isp, hold, isSel);
     }
 
     curY += panelH;
@@ -441,8 +483,16 @@ void RackTui::DrawStatusLine(int curY, int width) {
     double inK = inRate / 1000.0;
     double dacK = dacRate / 1000.0;
 
-    mvwprintw(stdscr, curY, 2, "stream: %s (%.1fk -> %.1fk) | DSP: %.1f%% | Underruns: %u | MMCSS: Pro Audio | %d FPS",
-              stateStr, inK, dacK, dsp, underruns, static_cast<int>(std::round(currentFps)));
+    mvwprintw(stdscr, curY, 1, "stream: ");
+    ColorRole stateRole = (state == sna::ipc::TransportPlaying) ? ColorRole::StatusOk : ColorRole::StatusWarning;
+    ThemeEngine::Instance().ApplyAttr(stdscr, stateRole);
+    wprintw(stdscr, "%s", stateStr);
+    ThemeEngine::Instance().RemoveAttr(stdscr, stateRole);
+
+    ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextNormal);
+    wprintw(stdscr, " (%.1fk " u8"→" " %.1fk) | DSP: %.1f%% | Underruns: %u | MMCSS: Pro Audio | %d FPS",
+            inK, dacK, dsp, underruns, static_cast<int>(std::round(currentFps)));
+    ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextNormal);
 }
 
 void RackTui::DrawHotkeyBar(int curY, int width) {
@@ -454,14 +504,13 @@ void RackTui::DrawHotkeyBar(int curY, int width) {
         { "[Space]", "bypass" },
         { "[Enter]", "gui" },
         { "[p]", "presets" },
-        { "[t]", "themes" },
-        { "[+]", "up" },
-        { "[-]", "down" },
+        { "[+]", "move up" },
+        { "[-]", "move down" },
         { "[d]", "dac" },
         { "[^Q]", "quit" }
     };
 
-    wmove(stdscr, curY, 2);
+    wmove(stdscr, curY, 1);
     for (const auto& item : items) {
         ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::HotkeyKey);
         wprintw(stdscr, "%s", item.key);
@@ -480,18 +529,26 @@ void RackTui::RenderPresetModal(int width, int height) {
     int startX = (width - modalW) / 2;
     int startY = (height - modalH) / 2;
 
+    // Clear interior
+    for (int y = startY + 1; y < startY + modalH - 1; ++y) {
+        for (int x = startX + 1; x < startX + modalW - 1; ++x) {
+            mvwaddch(stdscr, y, x, ' ');
+        }
+    }
+
     DrawBox(stdscr, startY, startX, modalH, modalW, "select preset ([s] save current)", ColorRole::BorderActive);
 
     for (size_t i = 0; i < presets.size() && (static_cast<int>(i) < modalH - 4); ++i) {
         int rY = startY + 2 + static_cast<int>(i);
         bool isSel = (static_cast<int>(i) == modalSelectedIndex);
         if (isSel) {
-            ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::SelectionBar);
-            for (int x = startX + 2; x < startX + modalW - 2; ++x) mvwaddch(stdscr, rY, x, ' ');
-        }
-        mvwprintw(stdscr, rY, startX + 3, "%s %s", isSel ? ">" : " ", presets[i].name.c_str());
-        if (isSel) {
-            ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::SelectionBar);
+            ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextHighlight);
+            mvwprintw(stdscr, rY, startX + 3, "> %s", presets[i].name.c_str());
+            ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextHighlight);
+        } else {
+            ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextNormal);
+            mvwprintw(stdscr, rY, startX + 3, "  %s", presets[i].name.c_str());
+            ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextNormal);
         }
     }
 }
@@ -503,18 +560,26 @@ void RackTui::RenderThemeModal(int width, int height) {
     int startX = (width - modalW) / 2;
     int startY = (height - modalH) / 2;
 
+    // Clear interior
+    for (int y = startY + 1; y < startY + modalH - 1; ++y) {
+        for (int x = startX + 1; x < startX + modalW - 1; ++x) {
+            mvwaddch(stdscr, y, x, ' ');
+        }
+    }
+
     DrawBox(stdscr, startY, startX, modalH, modalW, "select theme", ColorRole::BorderActive);
 
     for (size_t i = 0; i < themes.size() && (static_cast<int>(i) < modalH - 3); ++i) {
         int rY = startY + 2 + static_cast<int>(i);
         bool isSel = (static_cast<int>(i) == modalSelectedIndex);
         if (isSel) {
-            ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::SelectionBar);
-            for (int x = startX + 2; x < startX + modalW - 2; ++x) mvwaddch(stdscr, rY, x, ' ');
-        }
-        mvwprintw(stdscr, rY, startX + 3, "%s %s", isSel ? ">" : " ", themes[i].c_str());
-        if (isSel) {
-            ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::SelectionBar);
+            ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextHighlight);
+            mvwprintw(stdscr, rY, startX + 3, "> %s", themes[i].c_str());
+            ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextHighlight);
+        } else {
+            ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextNormal);
+            mvwprintw(stdscr, rY, startX + 3, "  %s", themes[i].c_str());
+            ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextNormal);
         }
     }
 }
@@ -528,18 +593,26 @@ void RackTui::RenderDacModal(int width, int height) {
     int startX = (width - modalW) / 2;
     int startY = (height - modalH) / 2;
 
+    // Clear interior
+    for (int y = startY + 1; y < startY + modalH - 1; ++y) {
+        for (int x = startX + 1; x < startX + modalW - 1; ++x) {
+            mvwaddch(stdscr, y, x, ' ');
+        }
+    }
+
     DrawBox(stdscr, startY, startX, modalH, modalW, "DAC Oversampling Mode", ColorRole::BorderActive);
 
     for (size_t i = 0; i < osModes.size(); ++i) {
         int rY = startY + 2 + static_cast<int>(i);
         bool isSel = (static_cast<int>(i) == modalSelectedIndex);
         if (isSel) {
-            ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::SelectionBar);
-            for (int x = startX + 2; x < startX + modalW - 2; ++x) mvwaddch(stdscr, rY, x, ' ');
-        }
-        mvwprintw(stdscr, rY, startX + 3, "%s %s", isSel ? ">" : " ", osModes[i].c_str());
-        if (isSel) {
-            ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::SelectionBar);
+            ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextHighlight);
+            mvwprintw(stdscr, rY, startX + 3, "> %s", osModes[i].c_str());
+            ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextHighlight);
+        } else {
+            ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextNormal);
+            mvwprintw(stdscr, rY, startX + 3, "  %s", osModes[i].c_str());
+            ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextNormal);
         }
     }
 }
@@ -549,6 +622,13 @@ void RackTui::RenderSavePresetModal(int width, int height) {
     int modalH = 6;
     int startX = (width - modalW) / 2;
     int startY = (height - modalH) / 2;
+
+    // Clear interior
+    for (int y = startY + 1; y < startY + modalH - 1; ++y) {
+        for (int x = startX + 1; x < startX + modalW - 1; ++x) {
+            mvwaddch(stdscr, y, x, ' ');
+        }
+    }
 
     DrawBox(stdscr, startY, startX, modalH, modalW, "Save As New Preset", ColorRole::BorderActive);
     mvwprintw(stdscr, startY + 2, startX + 3, "Preset Name: %s_", textInputBuffer.c_str());
@@ -563,7 +643,9 @@ void RackTui::Render() {
 
     int curY = 0;
     DrawHeader(curY++, w);
+    curY++; // Blank line
     DrawDevicePanel(curY, w);
+    curY++; // Blank line
     DrawRackPanel(curY, w, h);
     DrawStatusLine(h - 2, w);
     DrawHotkeyBar(h - 1, w);
@@ -581,3 +663,4 @@ void RackTui::Render() {
     wnoutrefresh(stdscr);
     doupdate();
 }
+

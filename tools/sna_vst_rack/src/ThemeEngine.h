@@ -69,7 +69,7 @@ private:
     void ScanThemesDirectory();
     void SetupCursesPalette();
 
-    std::string currentThemeName = "Catppuccin Mocha";
+    std::string currentThemeName = "Dark Modern";
     std::map<std::string, ThemeDefinition> availableThemes;
     short pairMap[static_cast<int>(ColorRole::Count)] = {0};
     bool canChangeColors = false;

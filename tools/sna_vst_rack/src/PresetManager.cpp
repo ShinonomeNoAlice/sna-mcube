@@ -44,7 +44,8 @@ std::string PresetManager::GetPresetsDirPath() const {
         fs::current_path() / "presets",
         exeDir / "presets",
         exeDir / ".." / "presets",
-        exeDir / ".." / ".." / ".." / ".." / ".." / "presets"
+        exeDir / ".." / ".." / ".." / ".." / ".." / "presets",
+        exeDir / ".." / ".." / ".." / ".." / ".." / ".." / "presets"
     };
     for (const auto& c : candidates) {
         if (fs::exists(c)) return c.string();

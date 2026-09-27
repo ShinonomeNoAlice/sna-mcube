@@ -53,15 +53,17 @@
     <ClCompile>
       <Optimization>Disabled</Optimization>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
-      <PreprocessorDefinitions>WIN32;_DEBUG;_CONSOLE;PDC_DISABLE_MULTIBYTE;PDC_FORCE_UTF8;PDC_WIDE;_CRT_SECURE_NO_DEPRECATE;PDCURSES_WINCON;SOXR_DLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32;_DEBUG;PDC_DISABLE_MULTIBYTE;PDC_FORCE_UTF8;PDC_WIDE;_CRT_SECURE_NO_DEPRECATE;PDCURSES_WINGUI;SOXR_DLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
-      <SubSystem>Console</SubSystem>
+      <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>winmm.lib;avrt.lib;ole32.lib;user32.lib;gdi32.lib;shell32.lib;advapi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>winmm.lib;avrt.lib;ole32.lib;user32.lib;gdi32.lib;shell32.lib;advapi32.lib;dwmapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <PostBuildEvent>
-      <Command>xcopy /Y /D "$(ProjectDir)..\..\3rdparty\soxr\build\bin\$(Platform)\$(Configuration)\plugins\soxr.dll" "$(OutDir)"</Command>
+      <Command>xcopy /Y /D "$(ProjectDir)..\..\3rdparty\soxr\build\bin\$(Platform)\$(Configuration)\plugins\soxr.dll" "$(OutDir)"
+xcopy /Y /D /I /E "$(ProjectDir)..\..\presets" "$(OutDir)presets"
+xcopy /Y /D /I /E "$(ProjectDir)..\..\themes" "$(OutDir)themes"</Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'">
@@ -70,17 +72,19 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
-      <PreprocessorDefinitions>WIN32;NDEBUG;_CONSOLE;PDC_DISABLE_MULTIBYTE;PDC_FORCE_UTF8;PDC_WIDE;_CRT_SECURE_NO_DEPRECATE;PDCURSES_WINCON;SOXR_DLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32;NDEBUG;PDC_DISABLE_MULTIBYTE;PDC_FORCE_UTF8;PDC_WIDE;_CRT_SECURE_NO_DEPRECATE;PDCURSES_WINGUI;SOXR_DLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
-      <SubSystem>Console</SubSystem>
+      <SubSystem>Windows</SubSystem>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>false</GenerateDebugInformation>
-      <AdditionalDependencies>winmm.lib;avrt.lib;ole32.lib;user32.lib;gdi32.lib;shell32.lib;advapi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>winmm.lib;avrt.lib;ole32.lib;user32.lib;gdi32.lib;shell32.lib;advapi32.lib;dwmapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <PostBuildEvent>
-      <Command>xcopy /Y /D "$(ProjectDir)..\..\3rdparty\soxr\build\bin\$(Platform)\$(Configuration)\plugins\soxr.dll" "$(OutDir)"</Command>
+      <Command>xcopy /Y /D "$(ProjectDir)..\..\3rdparty\soxr\build\bin\$(Platform)\$(Configuration)\plugins\soxr.dll" "$(OutDir)"
+xcopy /Y /D /I /E "$(ProjectDir)..\..\presets" "$(OutDir)presets"
+xcopy /Y /D /I /E "$(ProjectDir)..\..\themes" "$(OutDir)themes"</Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -120,7 +124,7 @@
     <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\overlay.c" />
     <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\pad.c" />
     <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\panel.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\pdcwincon.c" />
+    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\pdcwingui.c" />
     <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\printw.c" />
     <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\refresh.c" />
     <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\scanw.c" />
