@@ -692,8 +692,13 @@ void RackAudioEngine::AudioThreadProc() {
         }
 
         uint64_t initialAvail = (shmHeader) ? sna::ipc::ShmFramesAvailableToRead(shmHeader) : 0;
-        if (GetTransportState() == sna::ipc::TransportStopped && initialAvail == 0) {
-            sna::ipc::ShmFlush(shmHeader);
+        auto transportNow = GetTransportState();
+        if (transportNow == sna::ipc::TransportStopped || transportNow == sna::ipc::TransportPaused) {
+            // Immediately flush any buffered audio so that pause/stop/track-change takes
+            // effect within one DAC buffer period rather than draining the entire ~6 s ring.
+            if (initialAvail > 0) {
+                sna::ipc::ShmFlush(shmHeader);
+            }
             resampleInputStaging.clear();
             resampleOutputStaging.clear();
             if (resampler) {

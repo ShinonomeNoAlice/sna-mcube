@@ -326,12 +326,19 @@ double SnaVstTrackOut::Latency() {
 }
 
 void SnaVstTrackOut::Drain() {
-    Lock lock(this->mutex);
+    // NOTE: Do NOT hold the mutex here while sleeping — Play() needs the same
+    // mutex to write audio into the ring, so holding it would prevent the ring
+    // from ever draining and cause a guaranteed 2-second hang on every track change.
     if (!this->header) return;
 
     auto start = std::chrono::steady_clock::now();
     while (this->isPlaying && !this->isPaused) {
-        uint64_t remaining = sna::ipc::ShmFramesAvailableToRead(this->header);
+        uint64_t remaining;
+        {
+            Lock lock(this->mutex);
+            if (!this->header) break;
+            remaining = sna::ipc::ShmFramesAvailableToRead(this->header);
+        }
         if (remaining == 0) break;
 
         auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
