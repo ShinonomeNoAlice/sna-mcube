@@ -45,7 +45,7 @@
     <ClCompile>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
-      <AdditionalIncludeDirectories>../../submodules/musikcube/src/3rdparty/win32_include;../../submodules/musikcube/src/3rdparty/win32_src/pdcurses;../../submodules/musikcube/src/3rdparty/include;../../submodules/tomlplusplus;../../submodules/vst3sdk;../../submodules/soxr/src;../../;src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>../../3rdparty/pdcurses;../../submodules/musikcube/src/3rdparty/include;../../submodules/tomlplusplus;../../submodules/vst3sdk;../../submodules/soxr/src;../../;src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <WarningLevel>Level3</WarningLevel>
     </ClCompile>
   </ItemDefinitionGroup>
@@ -58,7 +58,7 @@
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>winmm.lib;avrt.lib;ole32.lib;user32.lib;gdi32.lib;shell32.lib;advapi32.lib;dwmapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>$(SolutionDir)build\bin\$(Platform)\$(Configuration)\lib\pdcurses.lib;winmm.lib;avrt.lib;ole32.lib;user32.lib;gdi32.lib;shell32.lib;advapi32.lib;dwmapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <PostBuildEvent>
       <Command>xcopy /Y /D "$(ProjectDir)..\..\3rdparty\soxr\build\bin\$(Platform)\$(Configuration)\plugins\soxr.dll" "$(OutDir)"
@@ -79,7 +79,7 @@ xcopy /Y /D /I /E "$(ProjectDir)..\..\themes" "$(OutDir)themes"</Command>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>false</GenerateDebugInformation>
-      <AdditionalDependencies>winmm.lib;avrt.lib;ole32.lib;user32.lib;gdi32.lib;shell32.lib;advapi32.lib;dwmapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>$(SolutionDir)build\bin\$(Platform)\$(Configuration)\lib\pdcurses.lib;winmm.lib;avrt.lib;ole32.lib;user32.lib;gdi32.lib;shell32.lib;advapi32.lib;dwmapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <PostBuildEvent>
       <Command>xcopy /Y /D "$(ProjectDir)..\..\3rdparty\soxr\build\bin\$(Platform)\$(Configuration)\plugins\soxr.dll" "$(OutDir)"
@@ -94,47 +94,6 @@ xcopy /Y /D /I /E "$(ProjectDir)..\..\themes" "$(OutDir)themes"</Command>
     <ClCompile Include="src\PresetManager.cpp" />
     <ClCompile Include="src\ThemeEngine.cpp" />
     <ClCompile Include="src\VstHost.cpp" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\addch.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\addchstr.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\addstr.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\attr.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\beep.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\bkgd.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\border.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\clear.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\color.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\debug.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\delch.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\deleteln.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\getch.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\getstr.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\getyx.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\inch.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\inchstr.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\initscr.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\inopts.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\insch.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\insstr.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\instr.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\kernel.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\keyname.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\mouse.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\move.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\outopts.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\overlay.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\pad.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\panel.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\pdcwingui.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\printw.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\refresh.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\scanw.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\scroll.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\scr_dump.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\slk.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\termattr.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\touch.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\util.c" />
-    <ClCompile Include="..\..\submodules\musikcube\src\3rdparty\win32_src\pdcurses\window.c" />
     <ClCompile Include="..\..\submodules\vst3sdk\public.sdk\source\vst\hosting\module.cpp" />
     <ClCompile Include="..\..\submodules\vst3sdk\public.sdk\source\vst\hosting\module_win32.cpp" />
     <ClCompile Include="..\..\submodules\vst3sdk\public.sdk\source\vst\hosting\hostclasses.cpp" />
@@ -165,6 +124,10 @@ xcopy /Y /D /I /E "$(ProjectDir)..\..\themes" "$(OutDir)themes"</Command>
     <ClInclude Include="..\..\plugins\common\shm_protocol.h" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\3rdparty\pdcurses\pdcurses.vcxproj">
+      <Project>{4F8B7082-E23B-4927-BA21-F3724B278AA1}</Project>
+      <Name>pdcurses</Name>
+    </ProjectReference>
     <ProjectReference Include="..\..\3rdparty\soxr\soxr.vcxproj">
       <Project>{A92A2666-4C2D-43AA-8CDB-4158C66C8779}</Project>
       <Name>soxr</Name>

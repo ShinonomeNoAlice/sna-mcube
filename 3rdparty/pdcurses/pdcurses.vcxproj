@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="14.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{4F8B7082-E23B-4927-BA21-F3724B278AA1}</ProjectGuid>
+    <RootNamespace>pdcurses</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <PlatformToolset Condition="'$(PlatformToolset)' == '' and '$(DefaultPlatformToolset)' != ''">$(DefaultPlatformToolset)</PlatformToolset>
+    <PlatformToolset Condition="'$(PlatformToolset)' == ''">v143</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)'=='Release'" Label="Configuration">
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)'=='Debug'" Label="Configuration">
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <WholeProgramOptimization>false</WholeProgramOptimization>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <SolutionDir Condition="'$(SolutionDir)' == ''">$(ProjectDir)..\..\</SolutionDir>
+    <OutDir>$(SolutionDir)build\bin\$(Platform)\$(Configuration)\lib\</OutDir>
+    <IntDir>$(SolutionDir)build\obj\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>.;common;wingui;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <WarningLevel>Level3</WarningLevel>
+      <DisableSpecificWarnings>4996;4244;4267;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'">
+    <ClCompile>
+      <Optimization>MaxSpeed</Optimization>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <PreprocessorDefinitions>WIN32;NDEBUG;_LIB;PDC_DISABLE_MULTIBYTE;PDC_FORCE_UTF8;PDC_WIDE;_CRT_SECURE_NO_DEPRECATE;PDCURSES_WINGUI;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'">
+    <ClCompile>
+      <Optimization>Disabled</Optimization>
+      <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
+      <PreprocessorDefinitions>WIN32;_DEBUG;_LIB;PDC_DISABLE_MULTIBYTE;PDC_FORCE_UTF8;PDC_WIDE;_CRT_SECURE_NO_DEPRECATE;PDCURSES_WINGUI;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="pdcurses\addch.c" />
+    <ClCompile Include="pdcurses\addchstr.c" />
+    <ClCompile Include="pdcurses\addstr.c" />
+    <ClCompile Include="pdcurses\attr.c" />
+    <ClCompile Include="pdcurses\beep.c" />
+    <ClCompile Include="pdcurses\bkgd.c" />
+    <ClCompile Include="pdcurses\border.c" />
+    <ClCompile Include="pdcurses\clear.c" />
+    <ClCompile Include="pdcurses\color.c" />
+    <ClCompile Include="pdcurses\debug.c" />
+    <ClCompile Include="pdcurses\delch.c" />
+    <ClCompile Include="pdcurses\deleteln.c" />
+    <ClCompile Include="pdcurses\getch.c" />
+    <ClCompile Include="pdcurses\getstr.c" />
+    <ClCompile Include="pdcurses\getyx.c" />
+    <ClCompile Include="pdcurses\inch.c" />
+    <ClCompile Include="pdcurses\inchstr.c" />
+    <ClCompile Include="pdcurses\initscr.c" />
+    <ClCompile Include="pdcurses\inopts.c" />
+    <ClCompile Include="pdcurses\insch.c" />
+    <ClCompile Include="pdcurses\insstr.c" />
+    <ClCompile Include="pdcurses\instr.c" />
+    <ClCompile Include="pdcurses\kernel.c" />
+    <ClCompile Include="pdcurses\keyname.c" />
+    <ClCompile Include="pdcurses\mouse.c" />
+    <ClCompile Include="pdcurses\move.c" />
+    <ClCompile Include="pdcurses\outopts.c" />
+    <ClCompile Include="pdcurses\overlay.c" />
+    <ClCompile Include="pdcurses\pad.c" />
+    <ClCompile Include="pdcurses\panel.c" />
+    <ClCompile Include="pdcurses\printw.c" />
+    <ClCompile Include="pdcurses\refresh.c" />
+    <ClCompile Include="pdcurses\scanw.c" />
+    <ClCompile Include="pdcurses\scr_dump.c" />
+    <ClCompile Include="pdcurses\scroll.c" />
+    <ClCompile Include="pdcurses\slk.c" />
+    <ClCompile Include="pdcurses\termattr.c" />
+    <ClCompile Include="pdcurses\terminfo.c" />
+    <ClCompile Include="pdcurses\touch.c" />
+    <ClCompile Include="pdcurses\util.c" />
+    <ClCompile Include="pdcurses\window.c" />
+    <ClCompile Include="wingui\pdcclip.c" />
+    <ClCompile Include="wingui\pdcdisp.c" />
+    <ClCompile Include="wingui\pdcgetsc.c" />
+    <ClCompile Include="wingui\pdckbd.c" />
+    <ClCompile Include="wingui\pdcscrn.c" />
+    <ClCompile Include="wingui\pdcsetsc.c" />
+    <ClCompile Include="wingui\pdcutil.c" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="curses.h" />
+    <ClInclude Include="curspriv.h" />
+    <ClInclude Include="panel.h" />
+    <ClInclude Include="term.h" />
+    <ClInclude Include="wingui\pdcwin.h" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

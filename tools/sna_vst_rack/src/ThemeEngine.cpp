@@ -191,9 +191,7 @@ void ThemeEngine::ScanThemesDirectory() {
 void ThemeEngine::Initialize() {
     ScanThemesDirectory();
     if (stdscr != nullptr) {
-        if (!has_colors()) {
-            start_color();
-        }
+        start_color();
         this->canChangeColors = (can_change_color() == TRUE);
         SetupCursesPalette();
     }

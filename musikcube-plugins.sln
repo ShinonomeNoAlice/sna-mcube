@@ -10,6 +10,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "wasapi_em_tester", "tools\w
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "snavstrackout", "plugins\snavstrackout\snavstrackout.vcxproj", "{C25A0F7E-1A2B-4C3D-8E4F-5A6B7C8D9E0F}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "pdcurses", "3rdparty\pdcurses\pdcurses.vcxproj", "{4F8B7082-E23B-4927-BA21-F3724B278AA1}"
+EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "sna_vst_rack", "tools\sna_vst_rack\sna_vst_rack.vcxproj", "{D1F498A3-3E41-477C-B831-2745A170F6B9}"
 EndProject
 Global
@@ -52,6 +54,14 @@ Global
 		{C25A0F7E-1A2B-4C3D-8E4F-5A6B7C8D9E0F}.Release|Win32.Build.0 = Release|x64
 		{C25A0F7E-1A2B-4C3D-8E4F-5A6B7C8D9E0F}.Release|x64.ActiveCfg = Release|x64
 		{C25A0F7E-1A2B-4C3D-8E4F-5A6B7C8D9E0F}.Release|x64.Build.0 = Release|x64
+		{4F8B7082-E23B-4927-BA21-F3724B278AA1}.Debug|Win32.ActiveCfg = Debug|x64
+		{4F8B7082-E23B-4927-BA21-F3724B278AA1}.Debug|Win32.Build.0 = Debug|x64
+		{4F8B7082-E23B-4927-BA21-F3724B278AA1}.Debug|x64.ActiveCfg = Debug|x64
+		{4F8B7082-E23B-4927-BA21-F3724B278AA1}.Debug|x64.Build.0 = Debug|x64
+		{4F8B7082-E23B-4927-BA21-F3724B278AA1}.Release|Win32.ActiveCfg = Release|x64
+		{4F8B7082-E23B-4927-BA21-F3724B278AA1}.Release|Win32.Build.0 = Release|x64
+		{4F8B7082-E23B-4927-BA21-F3724B278AA1}.Release|x64.ActiveCfg = Release|x64
+		{4F8B7082-E23B-4927-BA21-F3724B278AA1}.Release|x64.Build.0 = Release|x64
 		{D1F498A3-3E41-477C-B831-2745A170F6B9}.Debug|Win32.ActiveCfg = Debug|x64
 		{D1F498A3-3E41-477C-B831-2745A170F6B9}.Debug|Win32.Build.0 = Debug|x64
 		{D1F498A3-3E41-477C-B831-2745A170F6B9}.Debug|x64.ActiveCfg = Debug|x64
