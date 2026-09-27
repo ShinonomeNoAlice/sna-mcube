@@ -179,11 +179,12 @@ int real_main(int argc, char* argv[]) {
         PresetManager::Instance().GetSessionState().lastPresetPath = argv[1];
     }
 
+    RackTui::Instance().Initialize();
+
     if (!RackAudioEngine::Instance().Start()) {
         std::cerr << "Failed to start RackAudioEngine.\n";
     }
 
-    RackTui::Instance().Initialize();
     RackTui::Instance().Run();
 
     RackTui::Instance().Shutdown();

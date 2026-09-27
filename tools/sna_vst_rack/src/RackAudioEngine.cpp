@@ -103,41 +103,50 @@ void RackAudioEngine::CloseSharedMemory() {
     }
 }
 
-HRESULT RackAudioEngine::TryInitDacFormat(IAudioClient* client, DWORD targetRate, REFERENCE_TIME duration, TargetFormatType fmt, WAVEFORMATEXTENSIBLE* outWf) {
-    WAVEFORMATEXTENSIBLE wf{};
-    wf.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
-    wf.Format.nChannels = 2;
-    wf.Format.nSamplesPerSec = targetRate;
+static bool CreateWaveFormatExtensible(DWORD targetRate, TargetFormatType fmt, WAVEFORMATEXTENSIBLE* outWf) {
+    if (!outWf) return false;
+    memset(outWf, 0, sizeof(WAVEFORMATEXTENSIBLE));
+    outWf->Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+    outWf->Format.nChannels = 2;
+    outWf->Format.nSamplesPerSec = targetRate;
 
     if (fmt == FormatFloat32) {
-        wf.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
-        wf.Format.wBitsPerSample = 32;
-        wf.Samples.wValidBitsPerSample = 32;
-        wf.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT_GUID;
+        outWf->Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+        outWf->Format.wBitsPerSample = 32;
+        outWf->Samples.wValidBitsPerSample = 32;
+        outWf->SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT_GUID;
     } else if (fmt == FormatPCM32) {
-        wf.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
-        wf.Format.wBitsPerSample = 32;
-        wf.Samples.wValidBitsPerSample = 32;
-        wf.SubFormat = KSDATAFORMAT_SUBTYPE_PCM_GUID;
+        outWf->Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+        outWf->Format.wBitsPerSample = 32;
+        outWf->Samples.wValidBitsPerSample = 32;
+        outWf->SubFormat = KSDATAFORMAT_SUBTYPE_PCM_GUID;
     } else if (fmt == FormatPCM24In32) {
-        wf.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
-        wf.Format.wBitsPerSample = 32;
-        wf.Samples.wValidBitsPerSample = 24;
-        wf.SubFormat = KSDATAFORMAT_SUBTYPE_PCM_GUID;
+        outWf->Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+        outWf->Format.wBitsPerSample = 32;
+        outWf->Samples.wValidBitsPerSample = 24;
+        outWf->SubFormat = KSDATAFORMAT_SUBTYPE_PCM_GUID;
     } else if (fmt == FormatPCM24Packed) {
-        wf.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
-        wf.Format.wBitsPerSample = 24;
-        wf.Samples.wValidBitsPerSample = 24;
-        wf.SubFormat = KSDATAFORMAT_SUBTYPE_PCM_GUID;
+        outWf->Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+        outWf->Format.wBitsPerSample = 24;
+        outWf->Samples.wValidBitsPerSample = 24;
+        outWf->SubFormat = KSDATAFORMAT_SUBTYPE_PCM_GUID;
     } else if (fmt == FormatPCM16) {
-        wf.Format.wFormatTag = WAVE_FORMAT_PCM;
-        wf.Format.wBitsPerSample = 16;
-        wf.Format.cbSize = 0;
+        outWf->Format.wFormatTag = WAVE_FORMAT_PCM;
+        outWf->Format.wBitsPerSample = 16;
+        outWf->Format.cbSize = 0;
+    } else {
+        return false;
     }
 
-    wf.Format.nBlockAlign = (wf.Format.nChannels * wf.Format.wBitsPerSample) / 8;
-    wf.Format.nAvgBytesPerSec = wf.Format.nSamplesPerSec * wf.Format.nBlockAlign;
-    wf.dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+    outWf->Format.nBlockAlign = (outWf->Format.nChannels * outWf->Format.wBitsPerSample) / 8;
+    outWf->Format.nAvgBytesPerSec = outWf->Format.nSamplesPerSec * outWf->Format.nBlockAlign;
+    outWf->dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+    return true;
+}
+
+HRESULT RackAudioEngine::TryInitDacFormat(IAudioClient* client, DWORD targetRate, REFERENCE_TIME duration, TargetFormatType fmt, WAVEFORMATEXTENSIBLE* outWf) {
+    WAVEFORMATEXTENSIBLE wf{};
+    if (!CreateWaveFormatExtensible(targetRate, fmt, &wf)) return E_INVALIDARG;
 
     HRESULT hr = client->Initialize(
         AUDCLNT_SHAREMODE_EXCLUSIVE,
@@ -233,28 +242,86 @@ bool RackAudioEngine::InitWasapiDac() {
     };
 
     REFERENCE_TIME bufferDuration = static_cast<REFERENCE_TIME>(configuredBufferMs * REFTIMES_PER_MILLISEC);
-    bool initOk = false;
+
+    // Fast-path: activate probe client ONCE and query IsFormatSupported (< 1ms vs seconds of COM re-activation)
+    IAudioClient* probeClient = nullptr;
+    hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&probeClient);
+    if (FAILED(hr) || !probeClient) {
+        LogError("Failed to activate IAudioClient");
+        dacDeviceName = "No Audio Device Available";
+        return false;
+    }
+
+    DWORD chosenRate = 0;
+    TargetFormatType chosenFmt = FormatFloat32;
+    WAVEFORMATEXTENSIBLE chosenWf{};
+    bool formatFound = false;
 
     for (DWORD rate : ratesToTry) {
         for (TargetFormatType fmt : formatsToTry) {
-            IAudioClient* client = nullptr;
-            hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&client);
-            if (FAILED(hr)) continue;
-
             WAVEFORMATEXTENSIBLE wf{};
-            hr = TryInitDacFormat(client, rate, bufferDuration, fmt, &wf);
+            if (!CreateWaveFormatExtensible(rate, fmt, &wf)) continue;
+
+            hr = probeClient->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, (WAVEFORMATEX*)&wf, nullptr);
             if (SUCCEEDED(hr)) {
-                audioClient = client;
-                configuredDacRate = rate;
-                targetFormat = fmt;
-                waveFormat = wf;
-                initOk = true;
+                chosenRate = rate;
+                chosenFmt = fmt;
+                chosenWf = wf;
+                formatFound = true;
                 break;
-            } else {
-                client->Release();
             }
         }
-        if (initOk) break;
+        if (formatFound) break;
+    }
+
+    bool initOk = false;
+    if (formatFound) {
+        hr = probeClient->Initialize(
+            AUDCLNT_SHAREMODE_EXCLUSIVE,
+            AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+            bufferDuration,
+            bufferDuration,
+            (WAVEFORMATEX*)&chosenWf,
+            nullptr
+        );
+        if (SUCCEEDED(hr)) {
+            audioClient = probeClient;
+            configuredDacRate = chosenRate;
+            targetFormat = chosenFmt;
+            waveFormat = chosenWf;
+            initOk = true;
+        } else {
+            probeClient->Release();
+            probeClient = nullptr;
+        }
+    } else {
+        probeClient->Release();
+        probeClient = nullptr;
+    }
+
+    // Fallback if probe client initialization failed
+    if (!initOk) {
+        for (DWORD rate : ratesToTry) {
+            for (TargetFormatType fmt : formatsToTry) {
+                IAudioClient* client = nullptr;
+                hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&client);
+                if (FAILED(hr)) continue;
+
+                WAVEFORMATEXTENSIBLE wf{};
+                hr = TryInitDacFormat(client, rate, bufferDuration, fmt, &wf);
+                if (SUCCEEDED(hr)) {
+                    audioClient = client;
+                    configuredDacRate = rate;
+                    targetFormat = fmt;
+                    waveFormat = wf;
+                    initOk = true;
+                    break;
+                } else {
+                    client->Release();
+                }
+            }
+            if (initOk) break;
+        }
     }
 
     if (!initOk || !audioClient) {

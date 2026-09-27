@@ -4,6 +4,10 @@
 #include <algorithm>
 #include <dwmapi.h>
 
+#if defined(PDCURSES_WINGUI) && !defined(PDCURSES_WINCON)
+extern "C" bool PDC_bDone;
+#endif
+
 RackTui& RackTui::Instance() {
     static RackTui sInstance;
     return sInstance;
@@ -86,6 +90,25 @@ void RackTui::Run() {
     if (!isRunning.load() || !stdscr) return;
     timeBeginPeriod(1);
     while (isRunning.load()) {
+#if defined(PDCURSES_WINGUI) && !defined(PDCURSES_WINCON)
+        if (PDC_bDone) {
+            isRunning.store(false);
+            break;
+        }
+
+        // Pump Win32 message queue so window drag, focus, resize are handled instantly with 0 lag
+        MSG msg;
+        while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) {
+                isRunning.store(false);
+                break;
+            }
+            TranslateMessage(&msg);
+            DispatchMessage(&msg);
+        }
+        if (!isRunning.load()) break;
+#endif
+
         auto now = std::chrono::steady_clock::now();
         frameCount++;
         auto fpsElapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - fpsTimerStart).count();
@@ -106,7 +129,8 @@ void RackTui::Run() {
         auto frameEnd = std::chrono::steady_clock::now();
         auto frameDurationMs = std::chrono::duration_cast<std::chrono::milliseconds>(frameEnd - now).count();
         if (frameDurationMs < 16) {
-            Sleep(static_cast<DWORD>(16 - frameDurationMs));
+            // napms() in PDCurses Wingui keeps the message loop alive during sleep
+            napms(static_cast<int>(16 - frameDurationMs));
         }
     }
     timeEndPeriod(1);
@@ -244,18 +268,18 @@ void RackTui::ProcessInput(int ch) {
 void RackTui::DrawBox(WINDOW* win, int startY, int startX, int h, int w, const std::string& title, ColorRole borderRole) {
     ThemeEngine::Instance().ApplyAttr(win, borderRole);
 
-    mvwaddstr(win, startY, startX, u8"┌");
-    mvwaddstr(win, startY, startX + w - 1, u8"┐");
-    mvwaddstr(win, startY + h - 1, startX, u8"└");
-    mvwaddstr(win, startY + h - 1, startX + w - 1, u8"┘");
+    mvwaddwstr(win, startY, startX, L"┌");
+    mvwaddwstr(win, startY, startX + w - 1, L"┐");
+    mvwaddwstr(win, startY + h - 1, startX, L"└");
+    mvwaddwstr(win, startY + h - 1, startX + w - 1, L"┘");
 
     for (int x = startX + 1; x < startX + w - 1; ++x) {
-        mvwaddstr(win, startY, x, u8"─");
-        mvwaddstr(win, startY + h - 1, x, u8"─");
+        mvwaddwstr(win, startY, x, L"─");
+        mvwaddwstr(win, startY + h - 1, x, L"─");
     }
     for (int y = startY + 1; y < startY + h - 1; ++y) {
-        mvwaddstr(win, y, startX, u8"│");
-        mvwaddstr(win, y, startX + w - 1, u8"│");
+        mvwaddwstr(win, y, startX, L"│");
+        mvwaddwstr(win, y, startX + w - 1, L"│");
     }
 
     if (!title.empty() && w > static_cast<int>(title.length()) + 6) {
@@ -292,7 +316,7 @@ void RackTui::DrawMeter(WINDOW* win, int y, int x, float peakDb, float rmsDb, fl
     }
 
     ThemeEngine::Instance().ApplyAttr(win, ColorRole::Border);
-    mvwaddstr(win, y, x, "[");
+    mvwaddwstr(win, y, x, L"[");
     ThemeEngine::Instance().RemoveAttr(win, ColorRole::Border);
 
     // Draw nominal zone: RMS = solid, Peak = shaded, remainder = space
@@ -302,41 +326,41 @@ void RackTui::DrawMeter(WINDOW* win, int y, int x, float peakDb, float rmsDb, fl
 
         if (i < rmsCells) {
             ThemeEngine::Instance().ApplyAttr(win, colRole);
-            waddstr(win, u8"█");
+            waddwstr(win, L"█");
             ThemeEngine::Instance().RemoveAttr(win, colRole);
         } else if (i < peakCells) {
             ThemeEngine::Instance().ApplyAttr(win, colRole);
-            waddstr(win, u8"░");
+            waddwstr(win, L"░");
             ThemeEngine::Instance().RemoveAttr(win, colRole);
         } else {
-            waddstr(win, " ");
+            waddwstr(win, L" ");
         }
     }
 
     ThemeEngine::Instance().ApplyAttr(win, ColorRole::Border);
-    waddstr(win, " | ");
+    waddwstr(win, L" | ");
     ThemeEngine::Instance().RemoveAttr(win, ColorRole::Border);
 
     for (int i = 0; i < ispWidth; ++i) {
         if (i < ispCells) {
             ThemeEngine::Instance().ApplyAttr(win, ColorRole::MeterClipISP);
-            waddstr(win, u8"█");
+            waddwstr(win, L"█");
             ThemeEngine::Instance().RemoveAttr(win, ColorRole::MeterClipISP);
         } else {
-            waddstr(win, " ");
+            waddwstr(win, L" ");
         }
     }
 
     ThemeEngine::Instance().ApplyAttr(win, ColorRole::Border);
-    waddstr(win, "]");
+    waddwstr(win, L"]");
     ThemeEngine::Instance().RemoveAttr(win, ColorRole::Border);
 
     if (isSelected) {
         ThemeEngine::Instance().ApplyAttr(win, ColorRole::TextHighlight);
-        waddstr(win, " <");
+        waddwstr(win, L" <");
         ThemeEngine::Instance().RemoveAttr(win, ColorRole::TextHighlight);
     } else {
-        waddstr(win, "  ");
+        waddwstr(win, L"  ");
     }
 }
 
@@ -490,7 +514,7 @@ void RackTui::DrawStatusLine(int curY, int width) {
     ThemeEngine::Instance().RemoveAttr(stdscr, stateRole);
 
     ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextNormal);
-    wprintw(stdscr, " (%.1fk " u8"→" " %.1fk) | DSP: %.1f%% | Underruns: %u | MMCSS: Pro Audio | %d FPS",
+    wprintw(stdscr, " (%.1fk -> %.1fk) | DSP: %.1f%% | Underruns: %u | MMCSS: Pro Audio | %d FPS",
             inK, dacK, dsp, underruns, static_cast<int>(std::round(currentFps)));
     ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextNormal);
 }

@@ -209,16 +209,20 @@ void ThemeEngine::SetupCursesPalette() {
 
     const ThemeDefinition& theme = it->second;
 
-    use_default_colors();
-
+    // Palette layout:
+    // Color 16: Background color
+    // Color 17 + r: Role foreground colors
+    // Color 17 + Count: Selection text color
+    short bgId = COLOR_BLACK;
     auto bgIt = theme.colors.find(ColorRole::Background);
     if (bgIt != theme.colors.end()) {
         if (this->canChangeColors) {
-            init_color(COLOR_BLACK, bgIt->second.r, bgIt->second.g, bgIt->second.b);
+            bgId = 16;
+            init_color(bgId, bgIt->second.r, bgIt->second.g, bgIt->second.b);
         }
     }
 
-    short colorOffset = 16;
+    short colorOffset = 17;
     short pairIndex = 1;
 
     for (int r = 0; r < static_cast<int>(ColorRole::Count); ++r) {
@@ -233,10 +237,27 @@ void ThemeEngine::SetupCursesPalette() {
         }
 
         short p = pairIndex++;
-        // Use -1 (default background) so text and symbols render cleanly
-        // on top of the window's dark background without opaque block bleeding
-        init_pair(p, fgId, -1);
+        if (role == ColorRole::SelectionBar) {
+            // For SelectionBar, invert: text is foreground, bar color is background
+            auto selTextIt = theme.colors.find(ColorRole::SelectionText);
+            short selTextId = (selTextIt != theme.colors.end()) ? selTextIt->second.ansiIndex : COLOR_BLACK;
+            if (this->canChangeColors && selTextIt != theme.colors.end()) {
+                selTextId = colorOffset++;
+                init_color(selTextId, selTextIt->second.r, selTextIt->second.g, selTextIt->second.b);
+            }
+            init_pair(p, selTextId, fgId /* selection bar color as background */);
+        } else {
+            // Explicit non-negative background ID ensures PDCurses Wingui never accesses rgbs[-1]
+            init_pair(p, fgId, bgId);
+        }
         pairMap[r] = p;
+    }
+
+    // Set stdscr default background to TextNormal pair so entire window has theme background
+    short defaultPair = pairMap[static_cast<int>(ColorRole::TextNormal)];
+    if (defaultPair > 0) {
+        bkgd(COLOR_PAIR(defaultPair) | ' ');
+        wbkgd(stdscr, COLOR_PAIR(defaultPair) | ' ');
     }
 }
 
