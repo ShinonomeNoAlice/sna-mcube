@@ -180,6 +180,35 @@ int real_main(int argc, char* argv[]) {
                           << RackAudioEngine::Instance().GetDacSampleRate() << " Hz, "
                           << RackAudioEngine::Instance().GetDacFormatName() << ", "
                           << RackAudioEngine::Instance().GetDacBufferMs() << " ms buffer)\n";
+
+                // 6. Test dynamic device switching and buffer size reconfiguration
+                auto devList = RackAudioEngine::Instance().GetAvailableOutputDevices();
+                std::cout << "[TEST] Available audio output devices: " << devList.size() << "\n";
+                if (!devList.empty()) {
+                    for (const auto& d : devList) {
+                        std::cout << "  - " << d.name << " (" << d.id << ")\n";
+                    }
+                    std::string origId = RackAudioEngine::Instance().GetCurrentDeviceId();
+                    double origBuf = RackAudioEngine::Instance().GetDacBufferMs();
+
+                    std::string testDev = devList[0].id;
+                    if (testDev == origId && devList.size() > 1) {
+                        testDev = devList[1].id;
+                    }
+
+                    RackAudioEngine::Instance().SetDacDeviceId(testDev);
+                    std::cout << "[TEST] Dynamically switched device to: " << RackAudioEngine::Instance().GetDacDeviceName() << "\n";
+
+                    RackAudioEngine::Instance().SetDacBufferMs(10.0);
+                    std::cout << "[TEST] Reconfigured buffer to: " << RackAudioEngine::Instance().GetDacBufferMs() << " ms\n";
+
+                    if (!origId.empty()) {
+                        RackAudioEngine::Instance().SetDacDeviceId(origId);
+                    }
+                    RackAudioEngine::Instance().SetDacBufferMs(origBuf);
+                    std::cout << "[TEST] Restored active DAC device to: " << RackAudioEngine::Instance().GetDacDeviceName() << "\n";
+                }
+
                 RackAudioEngine::Instance().Stop();
             }
 

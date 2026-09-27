@@ -3,6 +3,27 @@
 #include <chrono>
 #include <thread>
 #include <cmath>
+#include <fstream>
+#include <filesystem>
+
+static void LogShm(const std::string& msg) {
+    char* appdata = nullptr;
+    size_t len = 0;
+    if (_dupenv_s(&appdata, &len, "APPDATA") == 0 && appdata != nullptr) {
+        std::filesystem::path p = std::filesystem::path(appdata) / "sna-vst-rack" / "snavstrackout_debug.log";
+        std::ofstream ofs(p, std::ios::app);
+        if (ofs.is_open()) {
+            auto now = std::chrono::system_clock::now();
+            auto time_t_val = std::chrono::system_clock::to_time_t(now);
+            struct tm tm_buf;
+            localtime_s(&tm_buf, &time_t_val);
+            char timeStr[32];
+            strftime(timeStr, sizeof(timeStr), "%H:%M:%S", &tm_buf);
+            ofs << "[" << timeStr << "] " << msg << "\n";
+        }
+        free(appdata);
+    }
+}
 
 using Lock = std::unique_lock<std::recursive_mutex>;
 
@@ -184,6 +205,13 @@ OutputState SnaVstTrackOut::Play(IBuffer *buffer, IBufferProvider *provider) {
 
     size_t frames = samples / channels;
     const float* src = buffer->BufferPointer();
+
+    static int playCallCount = 0;
+    if (++playCallCount <= 5 || playCallCount % 1000 == 0) {
+        LogShm("Play() #" + std::to_string(playCallCount) + ": " + std::to_string(frames) + " frames, rate=" + 
+               std::to_string(buffer->SampleRate()) + ", ch=" + std::to_string(channels) + 
+               ", rackRunning=" + std::to_string(this->header ? this->header->rackRunning.load() : 0));
+    }
 
     // If rack application is not currently active, simulate real-time playback pacing so player doesn't stall
     if (!this->header->rackRunning.load(std::memory_order_acquire)) {
