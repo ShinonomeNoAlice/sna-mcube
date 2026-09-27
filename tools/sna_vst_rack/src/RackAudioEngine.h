@@ -116,6 +116,7 @@ private:
     UINT32 outputBufferFrames = 0;
     double configuredBufferMs = 20.0;
     int configuredSettlingMs = 0;
+    std::atomic<uint32_t> settlingFramesRemaining{0};
     double configuredHeadroomDb = 0.0;
     float headroomMultiplier = 1.0f;
     std::string soxrQuality = "Very High";
@@ -145,5 +146,5 @@ private:
     std::chrono::steady_clock::time_point masterPeakHoldTime{std::chrono::steady_clock::now()};
     std::chrono::steady_clock::time_point lastMasterTelemetryTime{std::chrono::steady_clock::now()};
 
-    std::mutex dacMutex;
+    std::recursive_mutex dacMutex;
 };

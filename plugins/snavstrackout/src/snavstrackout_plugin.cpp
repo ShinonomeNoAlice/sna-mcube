@@ -5,7 +5,7 @@
 class SnaVstTrackOutPlugin : public musik::core::sdk::IPlugin {
 public:
     void Release() override { delete this; }
-    const char* Name() override { return "SNA VST Rack Output (Shared Memory)"; }
+    const char* Name() override { return "SNA VST Rack (Shared Memory)"; }
     const char* Version() override { return MUSIKCUBE_VERSION_WITH_COMMIT_HASH; }
     const char* Author() override { return "ShinonomeNoAlice"; }
     const char* Guid() override { return "9a1e3b52-78d1-4ef4-9d51-c03bfe66a219"; }

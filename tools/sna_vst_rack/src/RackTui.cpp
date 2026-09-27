@@ -1,4 +1,5 @@
 #include "RackTui.h"
+#include <clocale>
 #include <sstream>
 #include <iomanip>
 #include <algorithm>
@@ -27,6 +28,7 @@ void RackTui::OnWindowResized() {
 }
 
 void RackTui::Initialize() {
+    setlocale(LC_ALL, ".UTF-8");
 #if defined(PDCURSES_WINGUI) && !defined(PDCURSES_WINCON)
     PDC_set_resize_limits(16, 200, 80, 400);
     resize_term(22, 98);

@@ -68,6 +68,12 @@ bool RackAudioEngine::InitSharedMemory() {
         shmHeader->inputChannels = 2;
         shmHeader->writeCursor.store(0, std::memory_order_relaxed);
         shmHeader->readCursor.store(0, std::memory_order_relaxed);
+    } else if (!IsConnectedToMusikcube()) {
+        shmHeader->clientConnected.store(0, std::memory_order_relaxed);
+        shmHeader->clientPid.store(0, std::memory_order_relaxed);
+        shmHeader->transportState.store(sna::ipc::TransportStopped, std::memory_order_relaxed);
+        shmHeader->writeCursor.store(0, std::memory_order_relaxed);
+        shmHeader->readCursor.store(0, std::memory_order_relaxed);
     }
 
     shmHeader->rackRunning.store(1, std::memory_order_release);
@@ -191,7 +197,7 @@ static HRESULT InitializeAudioClientWithAlignment(
 
 
 bool RackAudioEngine::InitWasapiDac() {
-    std::lock_guard<std::mutex> lock(dacMutex);
+    std::lock_guard<std::recursive_mutex> lock(dacMutex);
     CloseWasapiDac();
 
     auto& session = PresetManager::Instance().GetSessionState();
@@ -220,7 +226,6 @@ bool RackAudioEngine::InitWasapiDac() {
         return false;
     }
 
-    // Retrieve device friendly name
     IPropertyStore* propStore = nullptr;
     if (SUCCEEDED(device->OpenPropertyStore(STGM_READ, &propStore))) {
         PROPVARIANT pv;
@@ -277,7 +282,6 @@ bool RackAudioEngine::InitWasapiDac() {
         FormatFloat32, FormatPCM32, FormatPCM24In32, FormatPCM24Packed, FormatPCM16
     };
 
-    // Fast-path: activate probe client ONCE and query IsFormatSupported
     IAudioClient* probeClient = nullptr;
     hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&probeClient);
     if (FAILED(hr) || !probeClient) {
@@ -290,7 +294,11 @@ bool RackAudioEngine::InitWasapiDac() {
     probeClient->GetDevicePeriod(&defaultPeriod, &minimumPeriod);
 
     REFERENCE_TIME bufferDuration = static_cast<REFERENCE_TIME>(configuredBufferMs * REFTIMES_PER_MILLISEC);
-    if (bufferDuration < defaultPeriod) bufferDuration = defaultPeriod;
+    if (minimumPeriod > 0 && bufferDuration < minimumPeriod) {
+        bufferDuration = minimumPeriod;
+    } else if (minimumPeriod == 0 && bufferDuration < defaultPeriod) {
+        bufferDuration = defaultPeriod;
+    }
 
     DWORD chosenRate = 0;
     TargetFormatType chosenFmt = FormatFloat32;
@@ -352,29 +360,11 @@ bool RackAudioEngine::InitWasapiDac() {
         renderClient->ReleaseBuffer(outputBufferFrames, 0);
     }
 
-    // DAC Settling Time: prime hardware with silence before stream starts
+    // DAC Settling Time: set frames to be primed with silence asynchronously in audio thread
     if (configuredSettlingMs > 0) {
-        audioClient->Start();
-        UINT32 framesPerMs = configuredDacRate / 1000;
-        if (framesPerMs == 0) framesPerMs = 48;
-        UINT32 silenceNeeded = framesPerMs * configuredSettlingMs;
-        while (silenceNeeded > 0) {
-            DWORD wRes = WaitForSingleObject(hAudioEvent, 50);
-            if (wRes != WAIT_OBJECT_0) break;
-            UINT32 pad = 0;
-            if (FAILED(audioClient->GetCurrentPadding(&pad))) break;
-            UINT32 toWrite = outputBufferFrames - pad;
-            if (toWrite > 0) {
-                BYTE* sBuf = nullptr;
-                if (SUCCEEDED(renderClient->GetBuffer(toWrite, &sBuf)) && sBuf) {
-                    memset(sBuf, 0, toWrite * waveFormat.Format.nBlockAlign);
-                    renderClient->ReleaseBuffer(toWrite, 0);
-                }
-                if (toWrite >= silenceNeeded) break;
-                silenceNeeded -= toWrite;
-            }
-        }
-        audioClient->Stop();
+        settlingFramesRemaining.store((configuredSettlingMs * configuredDacRate) / 1000, std::memory_order_release);
+    } else {
+        settlingFramesRemaining.store(0, std::memory_order_release);
     }
 
     if (shmHeader) {
@@ -470,7 +460,7 @@ void RackAudioEngine::Stop() {
 }
 
 bool RackAudioEngine::RestartDac() {
-    std::lock_guard<std::mutex> lock(dacMutex);
+    std::lock_guard<std::recursive_mutex> lock(dacMutex);
     return InitWasapiDac();
 }
 
@@ -499,6 +489,11 @@ void RackAudioEngine::SetDacSettlingMs(int ms) {
     configuredSettlingMs = ms;
     PresetManager::Instance().GetSessionState().dacSettlingMs = ms;
     PresetManager::Instance().SaveSessionState();
+    if (ms > 0 && configuredDacRate > 0) {
+        settlingFramesRemaining.store((ms * configuredDacRate) / 1000, std::memory_order_release);
+    } else {
+        settlingFramesRemaining.store(0, std::memory_order_release);
+    }
 }
 
 void RackAudioEngine::SetHeadroomDb(double db) {
@@ -577,7 +572,7 @@ std::string RackAudioEngine::GetDacFormatName() const {
 }
 
 sna::ipc::TransportState RackAudioEngine::GetTransportState() const {
-    if (!shmHeader) return sna::ipc::TransportStopped;
+    if (!shmHeader || !IsConnectedToMusikcube()) return sna::ipc::TransportStopped;
     return static_cast<sna::ipc::TransportState>(shmHeader->transportState.load(std::memory_order_relaxed));
 }
 
@@ -653,7 +648,13 @@ void RackAudioEngine::AudioThreadProc() {
             }
         }
 
-        if (configuredDacRate == inRate) {
+        uint32_t settling = settlingFramesRemaining.load(std::memory_order_relaxed);
+        if (settling > 0) {
+            uint32_t toSettle = (std::min)(framesNeeded, settling);
+            settlingFramesRemaining.fetch_sub(toSettle, std::memory_order_relaxed);
+            std::memset(dspProcessBuffer.data(), 0, framesNeeded * 2 * sizeof(float));
+            if (hBufferNeeded) SetEvent(hBufferNeeded);
+        } else if (configuredDacRate == inRate) {
             // Native rate: direct read
             size_t read = 0;
             if (shmHeader && (GetTransportState() == sna::ipc::TransportPlaying || initialAvail > 0)) {

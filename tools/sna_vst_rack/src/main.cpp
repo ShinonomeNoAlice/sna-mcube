@@ -2,6 +2,7 @@
 #include <shellapi.h>
 #include <io.h>
 #include <fcntl.h>
+#include <clocale>
 #include <iostream>
 #include <vector>
 #include <string>
@@ -65,6 +66,7 @@ int main(int argc, char* argv[]) {
 
 int real_main(int argc, char* argv[]) {
     // Enable UTF-8 console output for crisp Unicode characters and boxes
+    setlocale(LC_ALL, ".UTF-8");
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
 
@@ -166,7 +168,22 @@ int real_main(int argc, char* argv[]) {
                 std::cout << "[TEST] SoXR 32x integer scaling to 1536.0 kHz verified\n";
             }
 
-            std::cout << "[TEST] All automated self-tests PASSED successfully!\n";
+            // 5. Test RackAudioEngine initialization with current session_state
+            {
+                bool started = RackAudioEngine::Instance().Start();
+                if (!started) {
+                    std::cerr << "[FAIL] RackAudioEngine Start() failed\n";
+                    return 7;
+                }
+                std::cout << "[TEST] Audio engine initialized: " 
+                          << RackAudioEngine::Instance().GetDacDeviceName() << " ("
+                          << RackAudioEngine::Instance().GetDacSampleRate() << " Hz, "
+                          << RackAudioEngine::Instance().GetDacFormatName() << ", "
+                          << RackAudioEngine::Instance().GetDacBufferMs() << " ms buffer)\n";
+                RackAudioEngine::Instance().Stop();
+            }
+
+            std::cout << "[TEST] All automated self-tests PASSED successfully!\n" << std::flush;
             return 0;
         }
     }

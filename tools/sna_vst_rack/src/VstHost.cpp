@@ -883,7 +883,7 @@ LRESULT CALLBACK VstPlugin::WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPAR
 VstChain::VstChain() {
     hostThreadRunning = true;
     hostThread = std::thread(&VstChain::WatchThread, this);
-    while (hostThreadId == 0) {
+    while (hostThreadId == 0 || msgHwnd == nullptr) {
         Sleep(5);
     }
 }
