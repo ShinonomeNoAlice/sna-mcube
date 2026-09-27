@@ -721,11 +721,11 @@ void RackAudioEngine::AudioThreadProc() {
                             if (shmHeader) {
                                 shmHeader->dacLatencyFrames = outputBufferFrames;
                             }
-                            if (configuredSettlingMs > 0) {
-                                settlingFramesRemaining.store(
-                                    (configuredSettlingMs * configuredDacRate) / 1000,
-                                    std::memory_order_release);
-                            }
+                            // NOTE: do NOT arm settlingFramesRemaining here.
+                            // Settling time exists to let the DAC hardware stabilise
+                            // after being programmed for a *new* sample rate. On unpause
+                            // we re-open the client with the same format on the same
+                            // device — no stabilisation period is needed or desired.
                         } else {
                             // Partial init failed; let the null-check below handle it
                             if (audioClient) { audioClient->Release(); audioClient = nullptr; }
