@@ -179,6 +179,12 @@ void SnaVstTrackOut::Stop() {
     Lock lock(this->mutex);
     if (this->header) {
         this->header->transportState.store(sna::ipc::TransportStopped, std::memory_order_release);
+        // Flush the ring synchronously so stale audio from the current track never
+        // plays into the next one. The rack also clears its resampler staging when
+        // it sees TransportStopped, but there is a race window where Play() for the
+        // new track sets TransportPlaying before the rack's audio thread iterates —
+        // so we must flush here unconditionally.
+        sna::ipc::ShmFlush(this->header);
     }
     if (this->hAudioReady) {
         SetEvent(this->hAudioReady);

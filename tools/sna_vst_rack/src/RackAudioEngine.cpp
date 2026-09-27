@@ -693,12 +693,9 @@ void RackAudioEngine::AudioThreadProc() {
 
         uint64_t initialAvail = (shmHeader) ? sna::ipc::ShmFramesAvailableToRead(shmHeader) : 0;
         auto transportNow = GetTransportState();
-        if (transportNow == sna::ipc::TransportStopped || transportNow == sna::ipc::TransportPaused) {
-            // Immediately flush any buffered audio so that pause/stop/track-change takes
-            // effect within one DAC buffer period rather than draining the entire ~6 s ring.
-            if (initialAvail > 0) {
-                sna::ipc::ShmFlush(shmHeader);
-            }
+        if (transportNow == sna::ipc::TransportStopped) {
+            // The plugin's Stop() already flushed the ring synchronously; just clear
+            // the resampler staging so no stale audio spills into the next track.
             resampleInputStaging.clear();
             resampleOutputStaging.clear();
             if (resampler) {
