@@ -131,9 +131,10 @@ static bool CreateWaveFormatExtensible(DWORD targetRate, TargetFormatType fmt, W
         outWf->Samples.wValidBitsPerSample = 24;
         outWf->SubFormat = KSDATAFORMAT_SUBTYPE_PCM_GUID;
     } else if (fmt == FormatPCM16) {
-        outWf->Format.wFormatTag = WAVE_FORMAT_PCM;
+        outWf->Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
         outWf->Format.wBitsPerSample = 16;
-        outWf->Format.cbSize = 0;
+        outWf->Samples.wValidBitsPerSample = 16;
+        outWf->SubFormat = KSDATAFORMAT_SUBTYPE_PCM_GUID;
     } else {
         return false;
     }
@@ -144,28 +145,63 @@ static bool CreateWaveFormatExtensible(DWORD targetRate, TargetFormatType fmt, W
     return true;
 }
 
-HRESULT RackAudioEngine::TryInitDacFormat(IAudioClient* client, DWORD targetRate, REFERENCE_TIME duration, TargetFormatType fmt, WAVEFORMATEXTENSIBLE* outWf) {
-    WAVEFORMATEXTENSIBLE wf{};
-    if (!CreateWaveFormatExtensible(targetRate, fmt, &wf)) return E_INVALIDARG;
+static HRESULT InitializeAudioClientWithAlignment(
+    IMMDevice* dev,
+    IAudioClient*& client,
+    DWORD rate,
+    REFERENCE_TIME duration,
+    const WAVEFORMATEXTENSIBLE& wf)
+{
+    if (!dev) return E_POINTER;
+    if (!client) {
+        HRESULT actHr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&client);
+        if (FAILED(actHr)) return actHr;
+    }
 
     HRESULT hr = client->Initialize(
         AUDCLNT_SHAREMODE_EXCLUSIVE,
         AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
         duration,
         duration,
-        (WAVEFORMATEX*)&wf,
+        (const WAVEFORMATEX*)&wf,
         nullptr
     );
 
-    if (SUCCEEDED(hr)) {
-        *outWf = wf;
+    if (hr == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
+        UINT32 alignedFrames = 0;
+        if (SUCCEEDED(client->GetBufferSize(&alignedFrames)) && alignedFrames > 0 && rate > 0) {
+            REFERENCE_TIME alignedDuration = static_cast<REFERENCE_TIME>((10000000.0 * alignedFrames / rate) + 0.5);
+            client->Release();
+            client = nullptr;
+
+            if (SUCCEEDED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&client))) {
+                hr = client->Initialize(
+                    AUDCLNT_SHAREMODE_EXCLUSIVE,
+                    AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                    alignedDuration,
+                    alignedDuration,
+                    (const WAVEFORMATEX*)&wf,
+                    nullptr
+                );
+            }
+        }
     }
     return hr;
 }
 
+
 bool RackAudioEngine::InitWasapiDac() {
     std::lock_guard<std::mutex> lock(dacMutex);
     CloseWasapiDac();
+
+    auto& session = PresetManager::Instance().GetSessionState();
+    oversamplingMode = session.oversampling;
+    selectedDeviceId = session.dacDeviceId;
+    configuredBufferMs = session.dacBufferMs;
+    configuredSettlingMs = session.dacSettlingMs;
+    configuredHeadroomDb = session.headroomDb;
+    headroomMultiplier = static_cast<float>(std::pow(10.0, configuredHeadroomDb / 20.0));
+    soxrQuality = session.soxrQuality;
 
     HRESULT hr = CoCreateInstance(
         __uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
@@ -241,9 +277,7 @@ bool RackAudioEngine::InitWasapiDac() {
         FormatFloat32, FormatPCM32, FormatPCM24In32, FormatPCM24Packed, FormatPCM16
     };
 
-    REFERENCE_TIME bufferDuration = static_cast<REFERENCE_TIME>(configuredBufferMs * REFTIMES_PER_MILLISEC);
-
-    // Fast-path: activate probe client ONCE and query IsFormatSupported (< 1ms vs seconds of COM re-activation)
+    // Fast-path: activate probe client ONCE and query IsFormatSupported
     IAudioClient* probeClient = nullptr;
     hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&probeClient);
     if (FAILED(hr) || !probeClient) {
@@ -251,6 +285,12 @@ bool RackAudioEngine::InitWasapiDac() {
         dacDeviceName = "No Audio Device Available";
         return false;
     }
+
+    REFERENCE_TIME defaultPeriod = 0, minimumPeriod = 0;
+    probeClient->GetDevicePeriod(&defaultPeriod, &minimumPeriod);
+
+    REFERENCE_TIME bufferDuration = static_cast<REFERENCE_TIME>(configuredBufferMs * REFTIMES_PER_MILLISEC);
+    if (bufferDuration < defaultPeriod) bufferDuration = defaultPeriod;
 
     DWORD chosenRate = 0;
     TargetFormatType chosenFmt = FormatFloat32;
@@ -264,71 +304,35 @@ bool RackAudioEngine::InitWasapiDac() {
 
             hr = probeClient->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, (WAVEFORMATEX*)&wf, nullptr);
             if (SUCCEEDED(hr)) {
-                chosenRate = rate;
-                chosenFmt = fmt;
-                chosenWf = wf;
-                formatFound = true;
-                break;
+                IAudioClient* testClient = nullptr;
+                HRESULT initHr = InitializeAudioClientWithAlignment(device, testClient, rate, bufferDuration, wf);
+                if (SUCCEEDED(initHr)) {
+                    audioClient = testClient;
+                    chosenRate = rate;
+                    chosenFmt = fmt;
+                    chosenWf = wf;
+                    formatFound = true;
+                    break;
+                } else if (testClient) {
+                    testClient->Release();
+                }
             }
         }
         if (formatFound) break;
     }
 
-    bool initOk = false;
-    if (formatFound) {
-        hr = probeClient->Initialize(
-            AUDCLNT_SHAREMODE_EXCLUSIVE,
-            AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-            bufferDuration,
-            bufferDuration,
-            (WAVEFORMATEX*)&chosenWf,
-            nullptr
-        );
-        if (SUCCEEDED(hr)) {
-            audioClient = probeClient;
-            configuredDacRate = chosenRate;
-            targetFormat = chosenFmt;
-            waveFormat = chosenWf;
-            initOk = true;
-        } else {
-            probeClient->Release();
-            probeClient = nullptr;
-        }
-    } else {
-        probeClient->Release();
-        probeClient = nullptr;
-    }
+    probeClient->Release();
+    probeClient = nullptr;
 
-    // Fallback if probe client initialization failed
-    if (!initOk) {
-        for (DWORD rate : ratesToTry) {
-            for (TargetFormatType fmt : formatsToTry) {
-                IAudioClient* client = nullptr;
-                hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&client);
-                if (FAILED(hr)) continue;
-
-                WAVEFORMATEXTENSIBLE wf{};
-                hr = TryInitDacFormat(client, rate, bufferDuration, fmt, &wf);
-                if (SUCCEEDED(hr)) {
-                    audioClient = client;
-                    configuredDacRate = rate;
-                    targetFormat = fmt;
-                    waveFormat = wf;
-                    initOk = true;
-                    break;
-                } else {
-                    client->Release();
-                }
-            }
-            if (initOk) break;
-        }
-    }
-
-    if (!initOk || !audioClient) {
+    if (!formatFound || !audioClient) {
         LogError("Failed to negotiate exclusive mode format with DAC");
         dacDeviceName = "No Audio Device Available";
         return false;
     }
+
+    configuredDacRate = chosenRate;
+    targetFormat = chosenFmt;
+    waveFormat = chosenWf;
 
     hr = audioClient->GetBufferSize(&outputBufferFrames);
     if (FAILED(hr)) return false;
@@ -342,10 +346,35 @@ bool RackAudioEngine::InitWasapiDac() {
 
     // Prefill silence buffer
     BYTE* pData = nullptr;
-    if (SUCCEEDED(renderClient->GetBuffer(outputBufferFrames, &pData))) {
+    if (SUCCEEDED(renderClient->GetBuffer(outputBufferFrames, &pData)) && pData) {
         size_t bytes = outputBufferFrames * waveFormat.Format.nBlockAlign;
         memset(pData, 0, bytes);
         renderClient->ReleaseBuffer(outputBufferFrames, 0);
+    }
+
+    // DAC Settling Time: prime hardware with silence before stream starts
+    if (configuredSettlingMs > 0) {
+        audioClient->Start();
+        UINT32 framesPerMs = configuredDacRate / 1000;
+        if (framesPerMs == 0) framesPerMs = 48;
+        UINT32 silenceNeeded = framesPerMs * configuredSettlingMs;
+        while (silenceNeeded > 0) {
+            DWORD wRes = WaitForSingleObject(hAudioEvent, 50);
+            if (wRes != WAIT_OBJECT_0) break;
+            UINT32 pad = 0;
+            if (FAILED(audioClient->GetCurrentPadding(&pad))) break;
+            UINT32 toWrite = outputBufferFrames - pad;
+            if (toWrite > 0) {
+                BYTE* sBuf = nullptr;
+                if (SUCCEEDED(renderClient->GetBuffer(toWrite, &sBuf)) && sBuf) {
+                    memset(sBuf, 0, toWrite * waveFormat.Format.nBlockAlign);
+                    renderClient->ReleaseBuffer(toWrite, 0);
+                }
+                if (toWrite >= silenceNeeded) break;
+                silenceNeeded -= toWrite;
+            }
+        }
+        audioClient->Stop();
     }
 
     if (shmHeader) {
@@ -404,6 +433,10 @@ bool RackAudioEngine::Start() {
     oversamplingMode = session.oversampling;
     selectedDeviceId = session.dacDeviceId;
     configuredBufferMs = session.dacBufferMs;
+    configuredSettlingMs = session.dacSettlingMs;
+    configuredHeadroomDb = session.headroomDb;
+    headroomMultiplier = static_cast<float>(std::pow(10.0, configuredHeadroomDb / 20.0));
+    soxrQuality = session.soxrQuality;
 
     if (!InitWasapiDac()) {
         LogError("InitWasapiDac failed on Start()");
@@ -453,6 +486,36 @@ void RackAudioEngine::SetDacDeviceId(const std::string& id) {
     PresetManager::Instance().GetSessionState().dacDeviceId = id;
     PresetManager::Instance().SaveSessionState();
     RestartDac();
+}
+
+void RackAudioEngine::SetDacBufferMs(double ms) {
+    configuredBufferMs = ms;
+    PresetManager::Instance().GetSessionState().dacBufferMs = ms;
+    PresetManager::Instance().SaveSessionState();
+    RestartDac();
+}
+
+void RackAudioEngine::SetDacSettlingMs(int ms) {
+    configuredSettlingMs = ms;
+    PresetManager::Instance().GetSessionState().dacSettlingMs = ms;
+    PresetManager::Instance().SaveSessionState();
+}
+
+void RackAudioEngine::SetHeadroomDb(double db) {
+    configuredHeadroomDb = db;
+    headroomMultiplier = static_cast<float>(std::pow(10.0, db / 20.0));
+    PresetManager::Instance().GetSessionState().headroomDb = db;
+    PresetManager::Instance().SaveSessionState();
+}
+
+void RackAudioEngine::SetSoxrQuality(const std::string& quality) {
+    soxrQuality = quality;
+    PresetManager::Instance().GetSessionState().soxrQuality = quality;
+    PresetManager::Instance().SaveSessionState();
+    if (resampler) {
+        soxr_delete(resampler);
+        resampler = nullptr;
+    }
 }
 
 std::vector<DacDeviceInfo> RackAudioEngine::GetAvailableOutputDevices() {
@@ -520,6 +583,21 @@ sna::ipc::TransportState RackAudioEngine::GetTransportState() const {
 
 bool RackAudioEngine::IsConnectedToMusikcube() const {
     if (!shmHeader) return false;
+    uint32_t pid = shmHeader->clientPid.load(std::memory_order_relaxed);
+    if (pid != 0) {
+        HANDLE hProc = OpenProcess(SYNCHRONIZE, FALSE, pid);
+        if (hProc) {
+            DWORD wait = WaitForSingleObject(hProc, 0);
+            CloseHandle(hProc);
+            if (wait == WAIT_TIMEOUT) {
+                return true;
+            }
+        }
+    }
+    uint64_t hb = shmHeader->clientHeartbeatMs.load(std::memory_order_relaxed);
+    if (hb > 0 && (GetTickCount64() - hb) < 3000) {
+        return true;
+    }
     return shmHeader->clientConnected.load(std::memory_order_relaxed) != 0;
 }
 
@@ -565,7 +643,8 @@ void RackAudioEngine::AudioThreadProc() {
             dspProcessBuffer.resize(framesNeeded * 2);
         }
 
-        if (GetTransportState() == sna::ipc::TransportStopped) {
+        uint64_t initialAvail = (shmHeader) ? sna::ipc::ShmFramesAvailableToRead(shmHeader) : 0;
+        if (GetTransportState() == sna::ipc::TransportStopped && initialAvail == 0) {
             sna::ipc::ShmFlush(shmHeader);
             resampleInputStaging.clear();
             resampleOutputStaging.clear();
@@ -577,7 +656,7 @@ void RackAudioEngine::AudioThreadProc() {
         if (configuredDacRate == inRate) {
             // Native rate: direct read
             size_t read = 0;
-            if (shmHeader && GetTransportState() == sna::ipc::TransportPlaying) {
+            if (shmHeader && (GetTransportState() == sna::ipc::TransportPlaying || initialAvail > 0)) {
                 read = sna::ipc::ShmRead(shmHeader, dspProcessBuffer.data(), framesNeeded);
             }
             if (read < framesNeeded) {
@@ -594,7 +673,12 @@ void RackAudioEngine::AudioThreadProc() {
                     soxr_delete(resampler);
                     resampler = nullptr;
                 }
-                soxr_quality_spec_t q_spec = soxr_quality_spec(SOXR_HQ, 0);
+                unsigned long recipe = SOXR_VHQ;
+                if (soxrQuality == "High") recipe = SOXR_HQ;
+                else if (soxrQuality == "Medium") recipe = SOXR_MQ;
+                else if (soxrQuality == "Low") recipe = SOXR_LQ;
+
+                soxr_quality_spec_t q_spec = soxr_quality_spec(recipe, 0);
                 soxr_io_spec_t io_spec = soxr_io_spec(SOXR_FLOAT32_I, SOXR_FLOAT32_I);
                 soxr_error_t err = nullptr;
                 resampler = soxr_create(inRate, configuredDacRate, 2, &err, &io_spec, &q_spec, nullptr);
@@ -611,7 +695,7 @@ void RackAudioEngine::AudioThreadProc() {
             if (resampler) {
                 // While we don't have enough resampled output frames for the DAC, fetch input and resample
                 while (resampleOutputStaging.size() < framesNeeded * 2 && 
-                       shmHeader && GetTransportState() == sna::ipc::TransportPlaying) {
+                       shmHeader && (GetTransportState() == sna::ipc::TransportPlaying || sna::ipc::ShmFramesAvailableToRead(shmHeader) > 0 || !resampleInputStaging.empty())) {
                     
                     uint64_t availInShm = sna::ipc::ShmFramesAvailableToRead(shmHeader);
                     if (availInShm == 0 && resampleInputStaging.empty()) {
@@ -690,6 +774,13 @@ void RackAudioEngine::AudioThreadProc() {
         // 2. VST Chain Processing
         if (vstChain) {
             vstChain->Process(dspProcessBuffer.data(), framesNeeded, 2);
+        }
+
+        // 2.5 Apply Headroom Attenuation
+        if (headroomMultiplier < 0.999f) {
+            for (size_t i = 0; i < framesNeeded * 2; ++i) {
+                dspProcessBuffer[i] *= headroomMultiplier;
+            }
         }
 
         // 3. Compute Master Telemetry (True Peak / ISP overshoot detection)

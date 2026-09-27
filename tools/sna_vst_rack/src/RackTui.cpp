@@ -185,15 +185,103 @@ void RackTui::ProcessInput(int ch) {
             std::vector<std::string> osModes = {
                 "No Scaling", "2x", "4x", "8x", "16x", "32x", "Max (Integer Scaling)", "Max (Highest Supported)"
             };
+            std::vector<std::string> qModes = { "Very High", "High", "Medium", "Low" };
+            std::vector<double> bufOptions = { 5.0, 10.0, 15.0, 20.0, 30.0, 50.0 };
+            std::vector<int> settlingOptions = { 0, 50, 100, 200, 300, 500 };
+            std::vector<double> headroomOptions = { 0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0 };
+
             if (ch == KEY_UP || ch == 'k') {
                 if (modalSelectedIndex > 0) modalSelectedIndex--;
             } else if (ch == KEY_DOWN || ch == 'j') {
-                if (modalSelectedIndex + 1 < static_cast<int>(osModes.size())) modalSelectedIndex++;
-            } else if (ch == 10 || ch == 13) {
-                if (modalSelectedIndex >= 0 && modalSelectedIndex < static_cast<int>(osModes.size())) {
-                    RackAudioEngine::Instance().SetOversamplingMode(osModes[modalSelectedIndex]);
+                if (modalSelectedIndex < 5) modalSelectedIndex++;
+            } else if (modalSelectedIndex == 0) {
+                // Output Device
+                if (ch == 10 || ch == 13 || ch == ' ') {
+                    currentModal = ModalType::DevicePicker;
+                    modalSelectedIndex = 0;
                 }
-                currentModal = ModalType::None;
+            } else if (modalSelectedIndex == 1) {
+                // Oversampling Mode
+                std::string cur = RackAudioEngine::Instance().GetOversamplingMode();
+                auto it = std::find(osModes.begin(), osModes.end(), cur);
+                int idx = (it != osModes.end()) ? static_cast<int>(std::distance(osModes.begin(), it)) : 0;
+                if (ch == 10 || ch == 13 || ch == ' ' || ch == KEY_RIGHT || ch == '+' || ch == '=') {
+                    idx = (idx + 1) % static_cast<int>(osModes.size());
+                    RackAudioEngine::Instance().SetOversamplingMode(osModes[idx]);
+                } else if (ch == KEY_LEFT || ch == '-' || ch == '_') {
+                    idx = (idx - 1 + static_cast<int>(osModes.size())) % static_cast<int>(osModes.size());
+                    RackAudioEngine::Instance().SetOversamplingMode(osModes[idx]);
+                }
+            } else if (modalSelectedIndex == 2) {
+                // SoXR Quality
+                std::string cur = RackAudioEngine::Instance().GetSoxrQuality();
+                auto it = std::find(qModes.begin(), qModes.end(), cur);
+                int idx = (it != qModes.end()) ? static_cast<int>(std::distance(qModes.begin(), it)) : 0;
+                if (ch == 10 || ch == 13 || ch == ' ' || ch == KEY_RIGHT || ch == '+' || ch == '=') {
+                    idx = (idx + 1) % static_cast<int>(qModes.size());
+                    RackAudioEngine::Instance().SetSoxrQuality(qModes[idx]);
+                } else if (ch == KEY_LEFT || ch == '-' || ch == '_') {
+                    idx = (idx - 1 + static_cast<int>(qModes.size())) % static_cast<int>(qModes.size());
+                    RackAudioEngine::Instance().SetSoxrQuality(qModes[idx]);
+                }
+            } else if (modalSelectedIndex == 3) {
+                // Buffer Duration
+                double cur = RackAudioEngine::Instance().GetDacBufferMs();
+                int idx = 0;
+                double bestDiff = 9999.0;
+                for (size_t i = 0; i < bufOptions.size(); ++i) {
+                    double d = std::abs(bufOptions[i] - cur);
+                    if (d < bestDiff) { bestDiff = d; idx = static_cast<int>(i); }
+                }
+                if (ch == 10 || ch == 13 || ch == ' ' || ch == KEY_RIGHT || ch == '+' || ch == '=') {
+                    idx = (idx + 1) % static_cast<int>(bufOptions.size());
+                    RackAudioEngine::Instance().SetDacBufferMs(bufOptions[idx]);
+                } else if (ch == KEY_LEFT || ch == '-' || ch == '_') {
+                    idx = (idx - 1 + static_cast<int>(bufOptions.size())) % static_cast<int>(bufOptions.size());
+                    RackAudioEngine::Instance().SetDacBufferMs(bufOptions[idx]);
+                }
+            } else if (modalSelectedIndex == 4) {
+                // Settling Time
+                int cur = RackAudioEngine::Instance().GetDacSettlingMs();
+                auto it = std::find(settlingOptions.begin(), settlingOptions.end(), cur);
+                int idx = (it != settlingOptions.end()) ? static_cast<int>(std::distance(settlingOptions.begin(), it)) : 0;
+                if (ch == 10 || ch == 13 || ch == ' ' || ch == KEY_RIGHT || ch == '+' || ch == '=') {
+                    idx = (idx + 1) % static_cast<int>(settlingOptions.size());
+                    RackAudioEngine::Instance().SetDacSettlingMs(settlingOptions[idx]);
+                } else if (ch == KEY_LEFT || ch == '-' || ch == '_') {
+                    idx = (idx - 1 + static_cast<int>(settlingOptions.size())) % static_cast<int>(settlingOptions.size());
+                    RackAudioEngine::Instance().SetDacSettlingMs(settlingOptions[idx]);
+                }
+            } else if (modalSelectedIndex == 5) {
+                // Headroom
+                double cur = RackAudioEngine::Instance().GetHeadroomDb();
+                int idx = 0;
+                double bestDiff = 9999.0;
+                for (size_t i = 0; i < headroomOptions.size(); ++i) {
+                    double d = std::abs(headroomOptions[i] - cur);
+                    if (d < bestDiff) { bestDiff = d; idx = static_cast<int>(i); }
+                }
+                if (ch == 10 || ch == 13 || ch == ' ' || ch == KEY_RIGHT || ch == '+' || ch == '=') {
+                    idx = (idx + 1) % static_cast<int>(headroomOptions.size());
+                    RackAudioEngine::Instance().SetHeadroomDb(headroomOptions[idx]);
+                } else if (ch == KEY_LEFT || ch == '-' || ch == '_') {
+                    idx = (idx - 1 + static_cast<int>(headroomOptions.size())) % static_cast<int>(headroomOptions.size());
+                    RackAudioEngine::Instance().SetHeadroomDb(headroomOptions[idx]);
+                }
+            }
+            return;
+        } else if (currentModal == ModalType::DevicePicker) {
+            auto devices = RackAudioEngine::Instance().GetAvailableOutputDevices();
+            if (ch == KEY_UP || ch == 'k') {
+                if (modalSelectedIndex > 0) modalSelectedIndex--;
+            } else if (ch == KEY_DOWN || ch == 'j') {
+                if (modalSelectedIndex + 1 < static_cast<int>(devices.size())) modalSelectedIndex++;
+            } else if (ch == 10 || ch == 13 || ch == ' ') {
+                if (modalSelectedIndex >= 0 && modalSelectedIndex < static_cast<int>(devices.size())) {
+                    RackAudioEngine::Instance().SetDacDeviceId(devices[modalSelectedIndex].id);
+                }
+                currentModal = ModalType::DacSettings;
+                modalSelectedIndex = 0;
             }
             return;
         } else if (currentModal == ModalType::SavePresetPrompt) {
@@ -268,18 +356,18 @@ void RackTui::ProcessInput(int ch) {
 void RackTui::DrawBox(WINDOW* win, int startY, int startX, int h, int w, const std::string& title, ColorRole borderRole) {
     ThemeEngine::Instance().ApplyAttr(win, borderRole);
 
-    mvwaddwstr(win, startY, startX, L"┌");
-    mvwaddwstr(win, startY, startX + w - 1, L"┐");
-    mvwaddwstr(win, startY + h - 1, startX, L"└");
-    mvwaddwstr(win, startY + h - 1, startX + w - 1, L"┘");
+    mvwaddwstr(win, startY, startX, L"\u250c");
+    mvwaddwstr(win, startY, startX + w - 1, L"\u2510");
+    mvwaddwstr(win, startY + h - 1, startX, L"\u2514");
+    mvwaddwstr(win, startY + h - 1, startX + w - 1, L"\u2518");
 
     for (int x = startX + 1; x < startX + w - 1; ++x) {
-        mvwaddwstr(win, startY, x, L"─");
-        mvwaddwstr(win, startY + h - 1, x, L"─");
+        mvwaddwstr(win, startY, x, L"\u2500");
+        mvwaddwstr(win, startY + h - 1, x, L"\u2500");
     }
     for (int y = startY + 1; y < startY + h - 1; ++y) {
-        mvwaddwstr(win, y, startX, L"│");
-        mvwaddwstr(win, y, startX + w - 1, L"│");
+        mvwaddwstr(win, y, startX, L"\u2502");
+        mvwaddwstr(win, y, startX + w - 1, L"\u2502");
     }
 
     if (!title.empty() && w > static_cast<int>(title.length()) + 6) {
@@ -326,11 +414,11 @@ void RackTui::DrawMeter(WINDOW* win, int y, int x, float peakDb, float rmsDb, fl
 
         if (i < rmsCells) {
             ThemeEngine::Instance().ApplyAttr(win, colRole);
-            waddwstr(win, L"█");
+            waddwstr(win, L"\u2588");
             ThemeEngine::Instance().RemoveAttr(win, colRole);
         } else if (i < peakCells) {
             ThemeEngine::Instance().ApplyAttr(win, colRole);
-            waddwstr(win, L"░");
+            waddwstr(win, L"\u2591");
             ThemeEngine::Instance().RemoveAttr(win, colRole);
         } else {
             waddwstr(win, L" ");
@@ -344,7 +432,7 @@ void RackTui::DrawMeter(WINDOW* win, int y, int x, float peakDb, float rmsDb, fl
     for (int i = 0; i < ispWidth; ++i) {
         if (i < ispCells) {
             ThemeEngine::Instance().ApplyAttr(win, ColorRole::MeterClipISP);
-            waddwstr(win, L"█");
+            waddwstr(win, L"\u2588");
             ThemeEngine::Instance().RemoveAttr(win, ColorRole::MeterClipISP);
         } else {
             waddwstr(win, L" ");
@@ -366,19 +454,31 @@ void RackTui::DrawMeter(WINDOW* win, int y, int x, float peakDb, float rmsDb, fl
 
 void RackTui::DrawHeader(int startY, int width) {
     bool connected = RackAudioEngine::Instance().IsConnectedToMusikcube();
+    auto transport = RackAudioEngine::Instance().GetTransportState();
     if (connected) {
+        ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::StatusOk);
+        mvwaddwstr(stdscr, startY, 1, L"\u25cf ");
+        ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::StatusOk);
+
         ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextNormal);
-        mvwprintw(stdscr, startY, 1, "connected to musikcube (SHM: %ls)", sna::ipc::SHM_MAP_NAME);
+        if (transport == sna::ipc::TransportPlaying) {
+            wprintw(stdscr, "connected to musikcube [PLAYING] (SHM: %ls)", sna::ipc::SHM_MAP_NAME);
+        } else if (transport == sna::ipc::TransportPaused) {
+            wprintw(stdscr, "connected to musikcube [PAUSED] (SHM: %ls)", sna::ipc::SHM_MAP_NAME);
+        } else {
+            wprintw(stdscr, "connected to musikcube [IDLE] (SHM: %ls)", sna::ipc::SHM_MAP_NAME);
+        }
         ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextNormal);
     } else {
         ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::StatusWarning);
-        mvwprintw(stdscr, startY, 1, "waiting for musikcube... (SHM: %ls)", sna::ipc::SHM_MAP_NAME);
+        mvwaddwstr(stdscr, startY, 1, L"\u25cb ");
+        wprintw(stdscr, "waiting for musikcube... (SHM: %ls)", sna::ipc::SHM_MAP_NAME);
         ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::StatusWarning);
     }
 }
 
 void RackTui::DrawDevicePanel(int& curY, int width) {
-    int panelH = 4;
+    int panelH = 5;
     int panelW = width - 2;
     DrawBox(stdscr, curY, 1, panelH, panelW, "device & destination", ColorRole::Border);
 
@@ -387,9 +487,12 @@ void RackTui::DrawDevicePanel(int& curY, int width) {
     uint32_t inRate = RackAudioEngine::Instance().GetInputSampleRate();
     std::string fmtName = RackAudioEngine::Instance().GetDacFormatName();
     double bufMs = RackAudioEngine::Instance().GetDacBufferMs();
+    int settlingMs = RackAudioEngine::Instance().GetDacSettlingMs();
+    double headroomDb = RackAudioEngine::Instance().GetHeadroomDb();
+    std::string soxrQ = RackAudioEngine::Instance().GetSoxrQuality();
 
     int mult = (inRate > 0) ? static_cast<int>(std::round(static_cast<double>(dacRate) / inRate)) : 1;
-    std::string multStr = (mult > 1) ? (" (Max Integer " + std::to_string(mult) + "x)") : "";
+    std::string multStr = (mult > 1) ? (" (Integer " + std::to_string(mult) + "x)") : "";
 
     std::string rateStr = std::to_string(dacRate);
     int insertPos = static_cast<int>(rateStr.length()) - 3;
@@ -402,6 +505,8 @@ void RackTui::DrawDevicePanel(int& curY, int width) {
     mvwprintw(stdscr, curY + 1, 3, "Output: %s [WASAPI Exclusive Event-Driven]", devName.c_str());
     mvwprintw(stdscr, curY + 2, 3, "DAC Rate: %s Hz%s | Format: %s | Buffer: %.1f ms",
               rateStr.c_str(), multStr.c_str(), fmtName.c_str(), bufMs);
+    mvwprintw(stdscr, curY + 3, 3, "SoXR: %s | Headroom: %.1f dB | Settling: %d ms",
+              soxrQ.c_str(), headroomDb, settlingMs);
     ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextNormal);
 
     curY += panelH;
@@ -609,36 +714,108 @@ void RackTui::RenderThemeModal(int width, int height) {
 }
 
 void RackTui::RenderDacModal(int width, int height) {
-    std::vector<std::string> osModes = {
-        "No Scaling", "2x", "4x", "8x", "16x", "32x", "Max (Integer Scaling)", "Max (Highest Supported)"
-    };
-    int modalW = (std::min)(width - 10, 56);
-    int modalH = static_cast<int>(osModes.size()) + 5;
+    int modalW = (std::min)(width - 6, 70);
+    int modalH = 14;
     int startX = (width - modalW) / 2;
     int startY = (height - modalH) / 2;
 
-    // Clear interior
     for (int y = startY + 1; y < startY + modalH - 1; ++y) {
         for (int x = startX + 1; x < startX + modalW - 1; ++x) {
             mvwaddch(stdscr, y, x, ' ');
         }
     }
 
-    DrawBox(stdscr, startY, startX, modalH, modalW, "DAC Oversampling Mode", ColorRole::BorderActive);
+    DrawBox(stdscr, startY, startX, modalH, modalW, "DAC & WASAPI Exclusive Settings", ColorRole::BorderActive);
 
-    for (size_t i = 0; i < osModes.size(); ++i) {
+    std::string devName = RackAudioEngine::Instance().GetDacDeviceName();
+    if (devName.length() > 34) devName = devName.substr(0, 31) + "...";
+    std::string osMode = RackAudioEngine::Instance().GetOversamplingMode();
+    std::string soxrQ = RackAudioEngine::Instance().GetSoxrQuality();
+    double bufMs = RackAudioEngine::Instance().GetDacBufferMs();
+    int settlingMs = RackAudioEngine::Instance().GetDacSettlingMs();
+    double headroomDb = RackAudioEngine::Instance().GetHeadroomDb();
+
+    char bufStr[32], setStr[32], hrStr[32];
+    sprintf_s(bufStr, "%.1f ms", bufMs);
+    sprintf_s(setStr, "%d ms", settlingMs);
+    sprintf_s(hrStr, "%.1f dB", headroomDb);
+
+    struct SettingRow {
+        const char* label;
+        std::string value;
+    };
+
+    std::vector<SettingRow> rows = {
+        { "Output Device:", devName },
+        { "Oversampling:",  osMode },
+        { "SoXR Quality:",  soxrQ },
+        { "Buffer Size:",   bufStr },
+        { "DAC Settling:",  setStr },
+        { "Headroom:",      hrStr }
+    };
+
+    for (size_t i = 0; i < rows.size(); ++i) {
         int rY = startY + 2 + static_cast<int>(i);
         bool isSel = (static_cast<int>(i) == modalSelectedIndex);
         if (isSel) {
             ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextHighlight);
-            mvwprintw(stdscr, rY, startX + 3, "> %s", osModes[i].c_str());
+            mvwprintw(stdscr, rY, startX + 3, "> %-16s [ %-38s ]", rows[i].label, rows[i].value.c_str());
             ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextHighlight);
         } else {
             ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextNormal);
-            mvwprintw(stdscr, rY, startX + 3, "  %s", osModes[i].c_str());
+            mvwprintw(stdscr, rY, startX + 3, "  %-16s [ %-38s ]", rows[i].label, rows[i].value.c_str());
             ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextNormal);
         }
     }
+
+    ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextDim);
+    mvwprintw(stdscr, startY + 9, startX + 3, "--------------------------------------------------------------");
+    mvwprintw(stdscr, startY + 10, startX + 3, "[Up/Down] Navigate   [Left/Right/Enter] Change Value");
+    mvwprintw(stdscr, startY + 11, startX + 3, "[Enter on Device] Open Output Device Picker   [Esc] Close");
+    ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextDim);
+}
+
+void RackTui::RenderDevicePickerModal(int width, int height) {
+    auto devices = RackAudioEngine::Instance().GetAvailableOutputDevices();
+    int modalW = (std::min)(width - 6, 72);
+    int modalH = (std::min)(height - 4, static_cast<int>(devices.size()) + 6);
+    if (modalH < 7) modalH = 7;
+    int startX = (width - modalW) / 2;
+    int startY = (height - modalH) / 2;
+
+    for (int y = startY + 1; y < startY + modalH - 1; ++y) {
+        for (int x = startX + 1; x < startX + modalW - 1; ++x) {
+            mvwaddch(stdscr, y, x, ' ');
+        }
+    }
+
+    DrawBox(stdscr, startY, startX, modalH, modalW, "Select Output Device (WASAPI Exclusive)", ColorRole::BorderActive);
+
+    std::string curDevId = RackAudioEngine::Instance().GetCurrentDeviceId();
+
+    for (size_t i = 0; i < devices.size() && (static_cast<int>(i) < modalH - 4); ++i) {
+        int rY = startY + 2 + static_cast<int>(i);
+        bool isSel = (static_cast<int>(i) == modalSelectedIndex);
+        bool isCurrent = (!curDevId.empty() && devices[i].id == curDevId);
+
+        std::string dName = devices[i].name;
+        if (dName.length() > 50) dName = dName.substr(0, 47) + "...";
+        if (isCurrent) dName += " (Active)";
+
+        if (isSel) {
+            ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextHighlight);
+            mvwprintw(stdscr, rY, startX + 3, "> %-60s", dName.c_str());
+            ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextHighlight);
+        } else {
+            ThemeEngine::Instance().ApplyAttr(stdscr, isCurrent ? ColorRole::StatusOk : ColorRole::TextNormal);
+            mvwprintw(stdscr, rY, startX + 3, "  %-60s", dName.c_str());
+            ThemeEngine::Instance().RemoveAttr(stdscr, isCurrent ? ColorRole::StatusOk : ColorRole::TextNormal);
+        }
+    }
+
+    ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextDim);
+    mvwprintw(stdscr, startY + modalH - 2, startX + 3, "[Enter] Select Device   [Esc] Back");
+    ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextDim);
 }
 
 void RackTui::RenderSavePresetModal(int width, int height) {
@@ -680,6 +857,8 @@ void RackTui::Render() {
         RenderThemeModal(w, h);
     } else if (currentModal == ModalType::DacSettings) {
         RenderDacModal(w, h);
+    } else if (currentModal == ModalType::DevicePicker) {
+        RenderDevicePickerModal(w, h);
     } else if (currentModal == ModalType::SavePresetPrompt) {
         RenderSavePresetModal(w, h);
     }

@@ -45,6 +45,7 @@
     <ClCompile>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <AdditionalIncludeDirectories>../../3rdparty/pdcurses;../../submodules/musikcube/src/3rdparty/include;../../submodules/tomlplusplus;../../submodules/vst3sdk;../../submodules/soxr/src;../../;src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <WarningLevel>Level3</WarningLevel>
     </ClCompile>

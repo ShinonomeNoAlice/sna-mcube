@@ -94,6 +94,8 @@ bool SnaVstTrackOut::EnsureShmConnected() {
         this->header->readCursor.store(0, std::memory_order_relaxed);
     }
 
+    this->header->clientPid.store(GetCurrentProcessId(), std::memory_order_release);
+    this->header->clientHeartbeatMs.store(GetTickCount64(), std::memory_order_release);
     this->header->clientConnected.store(1, std::memory_order_release);
 
     if (!this->hAudioReady) {
@@ -108,7 +110,7 @@ bool SnaVstTrackOut::EnsureShmConnected() {
 
 void SnaVstTrackOut::DisconnectShm() {
     if (this->header) {
-        this->header->clientConnected.store(0, std::memory_order_release);
+        this->header->transportState.store(sna::ipc::TransportStopped, std::memory_order_release);
         UnmapViewOfFile(this->header);
         this->header = nullptr;
     }
@@ -237,6 +239,9 @@ OutputState SnaVstTrackOut::Play(IBuffer *buffer, IBufferProvider *provider) {
     // Update transport & input format
     this->header->inputSampleRate = buffer->SampleRate();
     this->header->inputChannels = static_cast<uint32_t>(channels);
+    this->header->clientPid.store(GetCurrentProcessId(), std::memory_order_release);
+    this->header->clientHeartbeatMs.store(GetTickCount64(), std::memory_order_release);
+    this->header->clientConnected.store(1, std::memory_order_release);
     this->header->transportState.store(sna::ipc::TransportPlaying, std::memory_order_release);
     this->isPlaying = true;
 
@@ -322,9 +327,5 @@ IDevice* SnaVstTrackOut::GetDefaultDevice() {
 }
 
 int SnaVstTrackOut::GetDefaultSampleRate() {
-    Lock lock(this->mutex);
-    if (this->header && this->header->dacSampleRate > 0) {
-        return static_cast<int>(this->header->dacSampleRate);
-    }
-    return 44100;
+    return -1;
 }

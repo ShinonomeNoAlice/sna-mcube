@@ -37,6 +37,8 @@ struct SessionState {
     std::string dacDeviceId = "";
     double dacBufferMs = 20.0;
     int dacSettlingMs = 0;
+    double headroomDb = 0.0;
+    std::string soxrQuality = "Very High";
     int vstBlockSize = 1024;
     std::map<std::string, PluginRuntimeState> pluginStates;
 };

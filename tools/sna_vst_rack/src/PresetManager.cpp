@@ -96,6 +96,8 @@ void PresetManager::LoadSessionState() {
         if (j.contains("dac_device_id")) sessionState.dacDeviceId = j["dac_device_id"].get<std::string>();
         if (j.contains("dac_buffer_ms")) sessionState.dacBufferMs = j["dac_buffer_ms"].get<double>();
         if (j.contains("dac_settling_ms")) sessionState.dacSettlingMs = j["dac_settling_ms"].get<int>();
+        if (j.contains("headroom_db")) sessionState.headroomDb = j["headroom_db"].get<double>();
+        if (j.contains("soxr_quality")) sessionState.soxrQuality = j["soxr_quality"].get<std::string>();
         if (j.contains("vst_block_size")) sessionState.vstBlockSize = j["vst_block_size"].get<int>();
 
         if (j.contains("plugins") && j["plugins"].is_object()) {
@@ -126,6 +128,8 @@ void PresetManager::SaveSessionState() {
         j["dac_device_id"] = sessionState.dacDeviceId;
         j["dac_buffer_ms"] = sessionState.dacBufferMs;
         j["dac_settling_ms"] = sessionState.dacSettlingMs;
+        j["headroom_db"] = sessionState.headroomDb;
+        j["soxr_quality"] = sessionState.soxrQuality;
         j["vst_block_size"] = sessionState.vstBlockSize;
 
         json pluginsObj = json::object();

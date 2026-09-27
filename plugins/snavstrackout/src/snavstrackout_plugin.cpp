@@ -15,11 +15,43 @@ public:
     int SdkVersion() override { return musik::core::sdk::SdkVersion; }
 };
 
-BOOL APIENTRY DllMain(HMODULE /*hModule*/, DWORD /*ul_reason_for_call*/, LPVOID /*lpReserved*/) {
+BOOL APIENTRY DllMain(HMODULE /*hModule*/, DWORD ul_reason_for_call, LPVOID /*lpReserved*/) {
+    if (ul_reason_for_call == DLL_PROCESS_DETACH) {
+        HANDLE hMap = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, sna::ipc::SHM_MAP_NAME);
+        if (hMap) {
+            void* view = MapViewOfFile(hMap, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(sna::ipc::SnaAudioHeader));
+            if (view) {
+                auto* h = reinterpret_cast<sna::ipc::SnaAudioHeader*>(view);
+                if (h->magic == sna::ipc::SHM_MAGIC) {
+                    if (h->clientPid.load(std::memory_order_relaxed) == GetCurrentProcessId()) {
+                        h->clientConnected.store(0, std::memory_order_release);
+                        h->clientPid.store(0, std::memory_order_release);
+                        h->transportState.store(sna::ipc::TransportStopped, std::memory_order_release);
+                    }
+                }
+                UnmapViewOfFile(view);
+            }
+            CloseHandle(hMap);
+        }
+    }
     return TRUE;
 }
 
 extern "C" __declspec(dllexport) musik::core::sdk::IPlugin* GetPlugin() {
+    HANDLE hMap = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, sna::ipc::SHM_MAP_NAME);
+    if (hMap) {
+        void* view = MapViewOfFile(hMap, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(sna::ipc::SnaAudioHeader));
+        if (view) {
+            auto* h = reinterpret_cast<sna::ipc::SnaAudioHeader*>(view);
+            if (h->magic == sna::ipc::SHM_MAGIC) {
+                h->clientPid.store(GetCurrentProcessId(), std::memory_order_release);
+                h->clientHeartbeatMs.store(GetTickCount64(), std::memory_order_release);
+                h->clientConnected.store(1, std::memory_order_release);
+            }
+            UnmapViewOfFile(view);
+        }
+        CloseHandle(hMap);
+    }
     return new SnaVstTrackOutPlugin();
 }
 

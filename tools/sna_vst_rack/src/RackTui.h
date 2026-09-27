@@ -22,6 +22,7 @@ enum class ModalType {
     PresetPicker,
     ThemePicker,
     DacSettings,
+    DevicePicker,
     SavePresetPrompt
 };
 
@@ -53,6 +54,7 @@ private:
     void RenderPresetModal(int width, int height);
     void RenderThemeModal(int width, int height);
     void RenderDacModal(int width, int height);
+    void RenderDevicePickerModal(int width, int height);
     void RenderSavePresetModal(int width, int height);
 
     void DrawBox(WINDOW* win, int startY, int startX, int h, int w, const std::string& title, ColorRole borderRole);

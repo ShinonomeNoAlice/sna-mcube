@@ -48,6 +48,9 @@ struct SnaAudioHeader {
 
     std::atomic<uint32_t> underrunCount;   // Cumulative underrun count
     std::atomic<float> dspLoadPercent;     // Rack DSP load percentage
+
+    std::atomic<uint32_t> clientPid;         // PID of musikcube process
+    std::atomic<uint64_t> clientHeartbeatMs; // Timestamp of last client activity
 };
 #pragma pack(pop)
 

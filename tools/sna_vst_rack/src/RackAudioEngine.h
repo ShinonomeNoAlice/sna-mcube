@@ -51,6 +51,16 @@ public:
     uint32_t GetDacSampleRate() const { return configuredDacRate; }
     std::string GetDacFormatName() const;
     double GetDacBufferMs() const { return configuredBufferMs; }
+    void SetDacBufferMs(double ms);
+
+    int GetDacSettlingMs() const { return configuredSettlingMs; }
+    void SetDacSettlingMs(int ms);
+
+    double GetHeadroomDb() const { return configuredHeadroomDb; }
+    void SetHeadroomDb(double db);
+
+    std::string GetSoxrQuality() const { return soxrQuality; }
+    void SetSoxrQuality(const std::string& quality);
 
     uint32_t GetInputSampleRate() const { return currentInputRate; }
     uint32_t GetInputChannels() const { return currentInputChannels; }
@@ -78,7 +88,6 @@ private:
     void CloseWasapiDac();
 
     void AudioThreadProc();
-    HRESULT TryInitDacFormat(IAudioClient* client, DWORD targetRate, REFERENCE_TIME duration, TargetFormatType fmt, WAVEFORMATEXTENSIBLE* outWf);
 
     std::atomic<bool> isRunning{false};
     std::thread audioThread;
@@ -106,6 +115,10 @@ private:
     WAVEFORMATEXTENSIBLE waveFormat{};
     UINT32 outputBufferFrames = 0;
     double configuredBufferMs = 20.0;
+    int configuredSettlingMs = 0;
+    double configuredHeadroomDb = 0.0;
+    float headroomMultiplier = 1.0f;
+    std::string soxrQuality = "Very High";
 
     uint32_t currentInputRate = 44100;
     uint32_t currentInputChannels = 2;
