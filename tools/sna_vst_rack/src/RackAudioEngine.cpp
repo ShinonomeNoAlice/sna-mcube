@@ -664,7 +664,82 @@ void RackAudioEngine::AudioThreadProc() {
         audioClient->Start();
     }
 
+    bool wasapiPaused = false;
+
     while (isRunning.load()) {
+        // ── WASAPI exclusive-mode pause / resume ─────────────────────────────
+        {
+            auto ts = GetTransportState();
+
+            if (ts == sna::ipc::TransportPaused && !wasapiPaused) {
+                // First tick of pause: release audio client so other apps can
+                // acquire exclusive mode while we're paused.
+                wasapiPaused = true;
+                if (audioClient) {
+                    audioClient->Stop();
+                    audioClient->Release();
+                    audioClient = nullptr;
+                }
+                if (renderClient) {
+                    renderClient->Release();
+                    renderClient = nullptr;
+                }
+                if (hAudioEvent) {
+                    CloseHandle(hAudioEvent);
+                    hAudioEvent = nullptr;
+                }
+                outputBufferFrames = 0;
+                // Discard only resampler output staging; ring buffer is preserved
+                // so that resume plays back from exactly where we left off.
+                resampleOutputStaging.clear();
+            }
+
+            if (wasapiPaused) {
+                if (ts == sna::ipc::TransportPaused) {
+                    Sleep(50);
+                    continue;
+                }
+                // Transport changed from Paused (e.g. Resume or Stop+new track):
+                // re-acquire WASAPI exclusive mode using the already-negotiated format.
+                wasapiPaused = false;
+                if (device) {
+                    hAudioEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+                    REFERENCE_TIME resumeDuration = static_cast<REFERENCE_TIME>(configuredBufferMs * REFTIMES_PER_MILLISEC);
+                    HRESULT hr = InitializeAudioClientWithAlignment(device, audioClient, configuredDacRate, resumeDuration, waveFormat);
+                    if (SUCCEEDED(hr) && audioClient) {
+                        bool ok = SUCCEEDED(audioClient->SetEventHandle(hAudioEvent));
+                        ok = ok && SUCCEEDED(audioClient->GetService(__uuidof(IAudioRenderClient), (void**)&renderClient));
+                        if (ok) {
+                            audioClient->GetBufferSize(&outputBufferFrames);
+                            // Prefill with silence to avoid initial pop
+                            BYTE* pData = nullptr;
+                            if (SUCCEEDED(renderClient->GetBuffer(outputBufferFrames, &pData)) && pData) {
+                                memset(pData, 0, outputBufferFrames * waveFormat.Format.nBlockAlign);
+                                renderClient->ReleaseBuffer(outputBufferFrames, 0);
+                            }
+                            audioClient->Start();
+                            if (shmHeader) {
+                                shmHeader->dacLatencyFrames = outputBufferFrames;
+                            }
+                            if (configuredSettlingMs > 0) {
+                                settlingFramesRemaining.store(
+                                    (configuredSettlingMs * configuredDacRate) / 1000,
+                                    std::memory_order_release);
+                            }
+                        } else {
+                            // Partial init failed; let the null-check below handle it
+                            if (audioClient) { audioClient->Release(); audioClient = nullptr; }
+                            if (hAudioEvent) { CloseHandle(hAudioEvent); hAudioEvent = nullptr; }
+                        }
+                    } else {
+                        if (audioClient) { audioClient->Release(); audioClient = nullptr; }
+                        if (hAudioEvent) { CloseHandle(hAudioEvent); hAudioEvent = nullptr; }
+                    }
+                }
+            }
+        }
+        // ─────────────────────────────────────────────────────────────────────
+
         if (!audioClient || !renderClient || !hAudioEvent) {
             Sleep(20);
             continue;
