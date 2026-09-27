@@ -362,6 +362,7 @@ void VstPlugin::OnParameterEdit(ParamID id, ParamValue value) {
 }
 
 bool VstPlugin::Load(bool autoFocus) {
+    isLoaded = false;
     std::string errorStr;
     {
         std::lock_guard<std::mutex> lock(gModuleCacheMutex);
@@ -455,6 +456,7 @@ bool VstPlugin::Load(bool autoFocus) {
         LoadPreset(presetPath);
     }
 
+    isLoaded = true;
     CheckUiState(showUiDesired, autoFocus);
     return true;
 }
@@ -621,13 +623,13 @@ void VstPlugin::UpdateTelemetry(float** outputs, int numSamples, int numChannels
     float curRmsDb = (rms > 1e-5f) ? (20.0f * std::log10(rms)) : -100.0f;
 
     auto now = std::chrono::steady_clock::now();
-    float prevPeak = telemetry.peakDb.load(std::memory_order_relaxed);
+    float dt = std::chrono::duration<float>(now - lastTelemetryTime).count();
+    lastTelemetryTime = now;
+    if (dt > 1.0f) dt = 0.02f;
 
-    float newPeak = curPeakDb;
-    if (curPeakDb < prevPeak) {
-        float decay = 0.35f;
-        newPeak = (std::max)(curPeakDb, prevPeak - decay);
-    }
+    float prevPeak = telemetry.peakDb.load(std::memory_order_relaxed);
+    float decayDb = 15.0f * dt; // 1.5 dB / 100 ms release
+    float newPeak = (curPeakDb >= prevPeak) ? curPeakDb : (std::max)(curPeakDb, prevPeak - decayDb);
     telemetry.peakDb.store(newPeak, std::memory_order_relaxed);
     telemetry.rmsDb.store(curRmsDb, std::memory_order_relaxed);
 
@@ -637,7 +639,7 @@ void VstPlugin::UpdateTelemetry(float** outputs, int numSamples, int numChannels
     } else {
         float prevIsp = telemetry.truePeakIspDb.load(std::memory_order_relaxed);
         if (prevIsp > -90.0f) {
-            telemetry.truePeakIspDb.store((std::max)(-100.0f, prevIsp - 0.5f), std::memory_order_relaxed);
+            telemetry.truePeakIspDb.store((std::max)(-100.0f, prevIsp - (25.0f * dt)), std::memory_order_relaxed);
         }
     }
 
@@ -649,14 +651,14 @@ void VstPlugin::UpdateTelemetry(float** outputs, int numSamples, int numChannels
     } else {
         auto holdElapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - telemetry.peakHoldTime).count();
         if (holdElapsed > 500) {
-            float decayed = prevHold - 0.4f;
+            float decayed = prevHold - (20.0f * dt);
             telemetry.peakHoldDb.store((std::max)(newPeak, decayed), std::memory_order_relaxed);
         }
     }
 }
 
 void VstPlugin::Process(float** inputs, float** outputs, int numSamples, int numChannels) {
-    if (isBypassed.load() || !processor || isAttachingView) {
+    if (!isLoaded || isBypassed.load() || !processor || isAttachingView) {
         if (inputs && outputs && inputs != outputs) {
             for (int c = 0; c < numChannels; ++c) {
                 if (inputs[c] && outputs[c]) {
@@ -899,6 +901,10 @@ VstChain::~VstChain() {
 }
 
 void VstChain::LoadPreset(const RackPreset& preset) {
+    if (hostThreadId != 0 && GetCurrentThreadId() != hostThreadId && msgHwnd) {
+        SendMessage(msgHwnd, WM_USER + 103, reinterpret_cast<WPARAM>(&preset), 0);
+        return;
+    }
     std::lock_guard<std::mutex> lock(chainMutex);
     currentPresetName = preset.name;
     plugins.clear();
@@ -906,10 +912,9 @@ void VstChain::LoadPreset(const RackPreset& preset) {
     int order = 1;
     for (const auto& config : preset.plugins) {
         auto plugin = std::make_unique<VstPlugin>(config, order++, this);
-        if (plugin->Load(false)) {
-            plugin->SetSampleRateAndBlockSize(currentSampleRate, currentBlockSize);
-            plugins.push_back(std::move(plugin));
-        }
+        plugin->Load(false);
+        plugin->SetSampleRateAndBlockSize(currentSampleRate, currentBlockSize);
+        plugins.push_back(std::move(plugin));
     }
 }
 
@@ -925,14 +930,18 @@ void VstChain::SwapPlugins(size_t i, size_t j) {
 
 void VstChain::ToggleBypass(size_t i) {
     std::lock_guard<std::mutex> lock(chainMutex);
-    if (i < plugins.size()) {
+    if (i < plugins.size() && plugins[i]) {
         plugins[i]->ToggleBypass();
     }
 }
 
 void VstChain::ToggleUi(size_t i) {
+    if (hostThreadId != 0 && GetCurrentThreadId() != hostThreadId && msgHwnd) {
+        SendMessage(msgHwnd, WM_USER + 101, static_cast<WPARAM>(i), 0);
+        return;
+    }
     std::lock_guard<std::mutex> lock(chainMutex);
-    if (i < plugins.size()) {
+    if (i < plugins.size() && plugins[i]) {
         plugins[i]->ToggleUi();
     }
 }
@@ -949,11 +958,17 @@ VstPlugin* VstChain::GetPlugin(size_t index) {
 }
 
 void VstChain::SetSampleRateAndBlockSize(double sampleRate, int blockSize) {
+    int activeBlock = (blockSize > 0) ? blockSize : 1024;
+    if (hostThreadId != 0 && GetCurrentThreadId() != hostThreadId && msgHwnd) {
+        struct SRReq { double rate; int bs; } req = { sampleRate, activeBlock };
+        SendMessage(msgHwnd, WM_USER + 102, reinterpret_cast<WPARAM>(&req), 0);
+        return;
+    }
     std::lock_guard<std::mutex> lock(chainMutex);
     this->currentSampleRate = sampleRate;
-    this->currentBlockSize = blockSize;
+    this->currentBlockSize = activeBlock;
     for (auto& p : plugins) {
-        p->SetSampleRateAndBlockSize(sampleRate, blockSize);
+        p->SetSampleRateAndBlockSize(sampleRate, activeBlock);
     }
 }
 
@@ -987,9 +1002,27 @@ void VstChain::Process(float* interleavedBuffer, int numSamples, int numChannels
         }
     }
 
-    // Process sequentially
+    int bs = (targetBlockSize > 0) ? targetBlockSize : ((currentBlockSize > 0) ? currentBlockSize : 1024);
+
+    // Process each plugin sequentially
     for (auto& plugin : plugins) {
-        plugin->Process(planarChannelPointers.data(), planarChannelPointers.data(), numSamples, numChannels);
+        if (!plugin) continue;
+        if (numSamples > bs) {
+            int offset = 0;
+            while (offset < numSamples) {
+                int chunkSize = (std::min)(bs, numSamples - offset);
+                for (int c = 0; c < numChannels; ++c) {
+                    planarChannelPointers[c] = planarChannels[c].data() + offset;
+                }
+                plugin->Process(planarChannelPointers.data(), planarChannelPointers.data(), chunkSize, numChannels);
+                offset += chunkSize;
+            }
+        } else {
+            for (int c = 0; c < numChannels; ++c) {
+                planarChannelPointers[c] = planarChannels[c].data();
+            }
+            plugin->Process(planarChannelPointers.data(), planarChannelPointers.data(), numSamples, numChannels);
+        }
     }
 
     // Interleave back
@@ -1001,6 +1034,54 @@ void VstChain::Process(float* interleavedBuffer, int numSamples, int numChannels
 }
 
 LRESULT CALLBACK VstChain::ChainWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
+    if (uMsg == WM_NCCREATE) {
+        CREATESTRUCT* cs = reinterpret_cast<CREATESTRUCT*>(lParam);
+        SetWindowLongPtr(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+        return DefWindowProc(hwnd, uMsg, wParam, lParam);
+    }
+
+    VstChain* chain = reinterpret_cast<VstChain*>(GetWindowLongPtr(hwnd, GWLP_USERDATA));
+    if (!chain) return DefWindowProc(hwnd, uMsg, wParam, lParam);
+
+    if (uMsg == (WM_USER + 101)) {
+        size_t idx = static_cast<size_t>(wParam);
+        std::lock_guard<std::mutex> lock(chain->chainMutex);
+        if (idx < chain->plugins.size() && chain->plugins[idx]) {
+            chain->plugins[idx]->ToggleUi();
+        }
+        return 0;
+    }
+    if (uMsg == (WM_USER + 102)) {
+        struct SRReq { double rate; int bs; };
+        auto* req = reinterpret_cast<SRReq*>(wParam);
+        if (req) {
+            std::lock_guard<std::mutex> lock(chain->chainMutex);
+            chain->currentSampleRate = req->rate;
+            chain->currentBlockSize = req->bs;
+            for (auto& p : chain->plugins) {
+                p->SetSampleRateAndBlockSize(req->rate, req->bs);
+            }
+        }
+        return 0;
+    }
+    if (uMsg == (WM_USER + 103)) {
+        const auto* preset = reinterpret_cast<const RackPreset*>(wParam);
+        if (preset) {
+            std::lock_guard<std::mutex> lock(chain->chainMutex);
+            chain->currentPresetName = preset->name;
+            chain->plugins.clear();
+
+            int order = 1;
+            for (const auto& config : preset->plugins) {
+                auto plugin = std::make_unique<VstPlugin>(config, order++, chain);
+                plugin->Load(false);
+                plugin->SetSampleRateAndBlockSize(chain->currentSampleRate, chain->currentBlockSize);
+                chain->plugins.push_back(std::move(plugin));
+            }
+        }
+        return 0;
+    }
+
     return DefWindowProc(hwnd, uMsg, wParam, lParam);
 }
 
@@ -1015,19 +1096,19 @@ void VstChain::WatchThread() {
     wc.lpszClassName = L"SnaVstRack_MsgWindow";
     RegisterClassEx(&wc);
 
-    msgHwnd = CreateWindowEx(0, wc.lpszClassName, L"SnaVstRack_MsgWindow", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
+    msgHwnd = CreateWindowEx(0, wc.lpszClassName, L"SnaVstRack_MsgWindow", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, wc.hInstance, this);
 
     MSG msg;
+    // Force message queue creation
+    PeekMessage(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+
     while (hostThreadRunning) {
-        while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE)) {
-            if (msg.message == WM_QUIT) {
-                hostThreadRunning = false;
-                break;
-            }
-            TranslateMessage(&msg);
-            DispatchMessage(&msg);
+        BOOL bRet = GetMessage(&msg, nullptr, 0, 0);
+        if (bRet == 0 || bRet == -1) {
+            break;
         }
-        Sleep(5);
+        TranslateMessage(&msg);
+        DispatchMessage(&msg);
     }
 
     if (msgHwnd) {

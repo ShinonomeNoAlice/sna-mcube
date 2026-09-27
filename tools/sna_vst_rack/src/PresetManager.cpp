@@ -18,6 +18,14 @@ PresetManager::~PresetManager() {
     SaveSessionState();
 }
 
+static fs::path GetExecutableDir() {
+    wchar_t buf[MAX_PATH];
+    if (GetModuleFileNameW(nullptr, buf, MAX_PATH) > 0) {
+        return fs::path(buf).parent_path();
+    }
+    return fs::current_path();
+}
+
 std::string PresetManager::GetSessionStateFilePath() const {
     char* appdata = nullptr;
     size_t len = 0;
@@ -31,9 +39,17 @@ std::string PresetManager::GetSessionStateFilePath() const {
 }
 
 std::string PresetManager::GetPresetsDirPath() const {
-    if (fs::exists("presets")) {
-        return "presets";
+    auto exeDir = GetExecutableDir();
+    std::vector<fs::path> candidates = {
+        fs::current_path() / "presets",
+        exeDir / "presets",
+        exeDir / ".." / "presets",
+        exeDir / ".." / ".." / ".." / ".." / ".." / "presets"
+    };
+    for (const auto& c : candidates) {
+        if (fs::exists(c)) return c.string();
     }
+
     char* appdata = nullptr;
     size_t len = 0;
     if (_dupenv_s(&appdata, &len, "APPDATA") == 0 && appdata != nullptr) {
@@ -49,12 +65,11 @@ std::string PresetManager::GetDefaultPresetPath() const {
     if (!sessionState.lastPresetPath.empty() && fs::exists(sessionState.lastPresetPath)) {
         return sessionState.lastPresetPath;
     }
-    if (fs::exists("presets/iem_mastering.toml")) {
-        return "presets/iem_mastering.toml";
-    }
-    if (fs::exists("presets/default.toml")) {
-        return "presets/default.toml";
-    }
+    std::string presetsDir = GetPresetsDirPath();
+    fs::path pIem = fs::path(presetsDir) / "iem_mastering.toml";
+    if (fs::exists(pIem)) return pIem.string();
+    fs::path pDef = fs::path(presetsDir) / "default.toml";
+    if (fs::exists(pDef)) return pDef.string();
     return "";
 }
 
@@ -253,7 +268,15 @@ PluginRuntimeState PresetManager::GetPluginRuntimeState(const std::string& path)
 
 std::vector<RackPreset> PresetManager::GetAvailablePresets() {
     cachedPresets.clear();
-    std::vector<std::string> searchDirs = { "presets", "../presets", GetPresetsDirPath() };
+    auto exeDir = GetExecutableDir();
+    std::vector<std::string> searchDirs = {
+        "presets",
+        "../presets",
+        (exeDir / "presets").string(),
+        (exeDir / ".." / "presets").string(),
+        (exeDir / ".." / ".." / ".." / ".." / ".." / "presets").string(),
+        GetPresetsDirPath()
+    };
 
     // Also check APPDATA wasapiexclusive_vst.toml
     char* appdata = nullptr;

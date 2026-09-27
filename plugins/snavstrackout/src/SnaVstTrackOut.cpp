@@ -156,9 +156,6 @@ void SnaVstTrackOut::Stop() {
     Lock lock(this->mutex);
     if (this->header) {
         this->header->transportState.store(sna::ipc::TransportStopped, std::memory_order_release);
-        // Clear remaining frames on stop
-        uint64_t w = this->header->writeCursor.load(std::memory_order_relaxed);
-        this->header->readCursor.store(w, std::memory_order_release);
     }
     if (this->hAudioReady) {
         SetEvent(this->hAudioReady);
@@ -185,6 +182,18 @@ OutputState SnaVstTrackOut::Play(IBuffer *buffer, IBufferProvider *provider) {
 
     size_t frames = samples / channels;
     const float* src = buffer->BufferPointer();
+
+    // If rack application is not currently active, simulate real-time playback pacing so player doesn't stall
+    if (!this->header->rackRunning.load(std::memory_order_acquire)) {
+        this->isPlaying = true;
+        uint32_t sRate = buffer->SampleRate() ? buffer->SampleRate() : 44100;
+        int sleepMs = static_cast<int>((frames * 1000) / sRate);
+        if (sleepMs > 0) {
+            Sleep(static_cast<DWORD>(sleepMs));
+        }
+        provider->OnBufferProcessed(buffer);
+        return OutputState::BufferWritten;
+    }
 
     // Prepare stereo interleaved buffer
     const float* stereoSrc = src;
@@ -231,19 +240,31 @@ OutputState SnaVstTrackOut::Play(IBuffer *buffer, IBufferProvider *provider) {
     this->header->transportState.store(sna::ipc::TransportPlaying, std::memory_order_release);
     this->isPlaying = true;
 
-    // Check available space
+    // Check available space and wait on BufferNeeded event
     uint64_t available = sna::ipc::ShmFramesAvailableToWrite(this->header);
-    if (available < frames) {
-        // Wait briefly for consumer pacing
+    auto startWait = std::chrono::steady_clock::now();
+    while (available < frames && this->isPlaying && !this->isPaused) {
+        if (!this->header->rackRunning.load(std::memory_order_acquire)) {
+            break;
+        }
         if (this->hBufferNeeded) {
-            WaitForSingleObject(this->hBufferNeeded, 25);
-            available = sna::ipc::ShmFramesAvailableToWrite(this->header);
+            WaitForSingleObject(this->hBufferNeeded, 20);
+        } else {
+            Sleep(5);
+        }
+        available = sna::ipc::ShmFramesAvailableToWrite(this->header);
+        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - startWait).count();
+        if (elapsed > 100) {
+            break;
         }
     }
 
     if (available < frames) {
-        // Buffer still full: backpressure
-        return OutputState::BufferFull;
+        // Return positive milliseconds to sleep so Player.cpp sleeps briefly instead of 1-second fallback
+        uint32_t sRate = buffer->SampleRate() ? buffer->SampleRate() : 44100;
+        int sleepMs = (std::max)(1, static_cast<int>((frames - available) * 1000 / sRate));
+        return static_cast<OutputState>(sleepMs);
     }
 
     size_t written = sna::ipc::ShmWrite(this->header, stereoSrc, frames);

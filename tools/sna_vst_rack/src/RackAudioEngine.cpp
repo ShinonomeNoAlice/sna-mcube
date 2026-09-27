@@ -170,7 +170,10 @@ bool RackAudioEngine::InitWasapiDac() {
     if (!device) {
         hr = enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, &device);
     }
-    if (FAILED(hr) || !device) return false;
+    if (FAILED(hr) || !device) {
+        dacDeviceName = "No Audio Device Available";
+        return false;
+    }
 
     // Retrieve device friendly name
     IPropertyStore* propStore = nullptr;
@@ -256,6 +259,7 @@ bool RackAudioEngine::InitWasapiDac() {
 
     if (!initOk || !audioClient) {
         LogError("Failed to negotiate exclusive mode format with DAC");
+        dacDeviceName = "No Audio Device Available";
         return false;
     }
 
@@ -318,6 +322,9 @@ void RackAudioEngine::CloseWasapiDac() {
         resamplerInRate = 0;
         resamplerOutRate = 0;
     }
+    resampleInputStaging.clear();
+    resampleOutputStaging.clear();
+    tempResampleOut.clear();
 }
 
 bool RackAudioEngine::Start() {
@@ -491,6 +498,15 @@ void RackAudioEngine::AudioThreadProc() {
             dspProcessBuffer.resize(framesNeeded * 2);
         }
 
+        if (GetTransportState() == sna::ipc::TransportStopped) {
+            sna::ipc::ShmFlush(shmHeader);
+            resampleInputStaging.clear();
+            resampleOutputStaging.clear();
+            if (resampler) {
+                soxr_clear(resampler);
+            }
+        }
+
         if (configuredDacRate == inRate) {
             // Native rate: direct read
             size_t read = 0;
@@ -505,39 +521,102 @@ void RackAudioEngine::AudioThreadProc() {
             }
             if (hBufferNeeded) SetEvent(hBufferNeeded);
         } else {
-            // Need SoXR resampling up to 1536 kHz
+            // Need SoXR streaming resampling up to 1536 kHz
             if (!resampler || resamplerInRate != inRate || resamplerOutRate != configuredDacRate) {
-                if (resampler) soxr_delete(resampler);
+                if (resampler) {
+                    soxr_delete(resampler);
+                    resampler = nullptr;
+                }
                 soxr_quality_spec_t q_spec = soxr_quality_spec(SOXR_HQ, 0);
                 soxr_io_spec_t io_spec = soxr_io_spec(SOXR_FLOAT32_I, SOXR_FLOAT32_I);
-                soxr_error_t err;
+                soxr_error_t err = nullptr;
                 resampler = soxr_create(inRate, configuredDacRate, 2, &err, &io_spec, &q_spec, nullptr);
+                if (!resampler || err) {
+                    LogError(std::string("soxr_create failed: ") + (err ? soxr_strerror(err) : "unknown error"));
+                    resampler = nullptr;
+                }
                 resamplerInRate = inRate;
                 resamplerOutRate = configuredDacRate;
+                resampleInputStaging.clear();
+                resampleOutputStaging.clear();
             }
 
-            size_t inFramesNeeded = static_cast<size_t>(std::ceil(static_cast<double>(framesNeeded) * inRate / configuredDacRate)) + 32;
-            if (resampleInputBuffer.size() < inFramesNeeded * 2) {
-                resampleInputBuffer.resize(inFramesNeeded * 2);
-            }
+            if (resampler) {
+                // While we don't have enough resampled output frames for the DAC, fetch input and resample
+                while (resampleOutputStaging.size() < framesNeeded * 2 && 
+                       shmHeader && GetTransportState() == sna::ipc::TransportPlaying) {
+                    
+                    uint64_t availInShm = sna::ipc::ShmFramesAvailableToRead(shmHeader);
+                    if (availInShm == 0 && resampleInputStaging.empty()) {
+                        break; // No more input available in ring buffer
+                    }
 
-            size_t read = 0;
-            if (shmHeader && GetTransportState() == sna::ipc::TransportPlaying) {
-                read = sna::ipc::ShmRead(shmHeader, resampleInputBuffer.data(), inFramesNeeded);
-            }
-            if (read < inFramesNeeded) {
-                std::memset(resampleInputBuffer.data() + (read * 2), 0, (inFramesNeeded - read) * 2 * sizeof(float));
-                if (GetTransportState() == sna::ipc::TransportPlaying) {
-                    underrunCount.fetch_add(1, std::memory_order_relaxed);
+                    size_t outFramesMissing = framesNeeded - (resampleOutputStaging.size() / 2);
+                    size_t inFramesWanted = static_cast<size_t>(std::ceil(static_cast<double>(outFramesMissing) * inRate / configuredDacRate)) + 32;
+                    size_t inToRead = (std::min)(static_cast<size_t>(availInShm), inFramesWanted);
+
+                    if (inToRead > 0) {
+                        size_t oldInputSamples = resampleInputStaging.size();
+                        resampleInputStaging.resize(oldInputSamples + inToRead * 2);
+                        size_t actualRead = sna::ipc::ShmRead(shmHeader, resampleInputStaging.data() + oldInputSamples, inToRead);
+                        resampleInputStaging.resize(oldInputSamples + actualRead * 2);
+                        if (hBufferNeeded) SetEvent(hBufferNeeded);
+                    }
+
+                    size_t inAvailFrames = resampleInputStaging.size() / 2;
+                    if (inAvailFrames == 0) break;
+
+                    // Produce output into temporary buffer
+                    size_t maxOut = static_cast<size_t>(std::ceil(static_cast<double>(inAvailFrames) * configuredDacRate / inRate)) + 64;
+                    if (tempResampleOut.size() < maxOut * 2) {
+                        tempResampleOut.resize(maxOut * 2);
+                    }
+
+                    size_t idone = 0;
+                    size_t odone = 0;
+                    soxr_error_t err = soxr_process(
+                        resampler,
+                        resampleInputStaging.data(), inAvailFrames, &idone,
+                        tempResampleOut.data(), maxOut, &odone
+                    );
+
+                    if (err) {
+                        LogError(std::string("soxr_process error: ") + soxr_strerror(err));
+                        break;
+                    }
+
+                    if (idone > 0) {
+                        resampleInputStaging.erase(resampleInputStaging.begin(), resampleInputStaging.begin() + idone * 2);
+                    }
+                    if (odone > 0) {
+                        resampleOutputStaging.insert(resampleOutputStaging.end(), tempResampleOut.data(), tempResampleOut.data() + odone * 2);
+                    }
+
+                    if (idone == 0 && odone == 0) {
+                        // SoXR needs more input to produce output
+                        if (availInShm == 0) break;
+                    }
                 }
-            }
-            if (hBufferNeeded) SetEvent(hBufferNeeded);
 
-            size_t odone = 0;
-            size_t idone = 0;
-            soxr_process(resampler, resampleInputBuffer.data(), inFramesNeeded, &idone, dspProcessBuffer.data(), framesNeeded, &odone);
-            if (odone < framesNeeded) {
-                std::memset(dspProcessBuffer.data() + (odone * 2), 0, (framesNeeded - odone) * 2 * sizeof(float));
+                // Transfer framesNeeded to dspProcessBuffer
+                size_t readyFrames = resampleOutputStaging.size() / 2;
+                if (readyFrames >= framesNeeded) {
+                    std::memcpy(dspProcessBuffer.data(), resampleOutputStaging.data(), framesNeeded * 2 * sizeof(float));
+                    resampleOutputStaging.erase(resampleOutputStaging.begin(), resampleOutputStaging.begin() + framesNeeded * 2);
+                } else {
+                    // Underrun
+                    if (readyFrames > 0) {
+                        std::memcpy(dspProcessBuffer.data(), resampleOutputStaging.data(), readyFrames * 2 * sizeof(float));
+                        resampleOutputStaging.clear();
+                    }
+                    std::memset(dspProcessBuffer.data() + (readyFrames * 2), 0, (framesNeeded - readyFrames) * 2 * sizeof(float));
+                    if (GetTransportState() == sna::ipc::TransportPlaying) {
+                        underrunCount.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+                if (hBufferNeeded) SetEvent(hBufferNeeded);
+            } else {
+                std::memset(dspProcessBuffer.data(), 0, framesNeeded * 2 * sizeof(float));
             }
         }
 
@@ -560,8 +639,13 @@ void RackAudioEngine::AudioThreadProc() {
         float curRmsDb = (totalSamples > 0 && sumSq > 1e-10f) ? (20.0f * std::log10(std::sqrt(sumSq / totalSamples))) : -100.0f;
 
         auto now = std::chrono::steady_clock::now();
+        float dt = std::chrono::duration<float>(now - lastMasterTelemetryTime).count();
+        lastMasterTelemetryTime = now;
+        if (dt > 1.0f) dt = 0.02f;
+
         float prevPeak = masterPeakDb.load(std::memory_order_relaxed);
-        float newPeak = (curPeakDb >= prevPeak) ? curPeakDb : (std::max)(curPeakDb, prevPeak - 0.35f);
+        float decayDb = 15.0f * dt; // 1.5 dB / 100 ms release
+        float newPeak = (curPeakDb >= prevPeak) ? curPeakDb : (std::max)(curPeakDb, prevPeak - decayDb);
         masterPeakDb.store(newPeak, std::memory_order_relaxed);
         masterRmsDb.store(curRmsDb, std::memory_order_relaxed);
 
@@ -570,7 +654,7 @@ void RackAudioEngine::AudioThreadProc() {
         } else {
             float prevIsp = masterIspDb.load(std::memory_order_relaxed);
             if (prevIsp > -90.0f) {
-                masterIspDb.store((std::max)(-100.0f, prevIsp - 0.5f), std::memory_order_relaxed);
+                masterIspDb.store((std::max)(-100.0f, prevIsp - (25.0f * dt)), std::memory_order_relaxed);
             }
         }
 
@@ -581,7 +665,7 @@ void RackAudioEngine::AudioThreadProc() {
         } else {
             auto elapsedHold = std::chrono::duration_cast<std::chrono::milliseconds>(now - masterPeakHoldTime).count();
             if (elapsedHold > 500) {
-                masterPeakHoldDb.store((std::max)(newPeak, prevHold - 0.4f), std::memory_order_relaxed);
+                masterPeakHoldDb.store((std::max)(newPeak, prevHold - (20.0f * dt)), std::memory_order_relaxed);
             }
         }
 

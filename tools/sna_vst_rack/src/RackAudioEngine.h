@@ -114,8 +114,9 @@ private:
     soxr_t resampler = nullptr;
     uint32_t resamplerInRate = 0;
     uint32_t resamplerOutRate = 0;
-    std::vector<float> resampleInputBuffer;
-    std::vector<float> resampleOutputBuffer;
+    std::vector<float> resampleInputStaging;
+    std::vector<float> resampleOutputStaging;
+    std::vector<float> tempResampleOut;
     std::vector<float> dspProcessBuffer;
     std::vector<uint8_t> dacOutputStaging;
 
@@ -129,6 +130,7 @@ private:
     std::atomic<float> masterIspDb{-100.0f};
     std::atomic<float> masterPeakHoldDb{-100.0f};
     std::chrono::steady_clock::time_point masterPeakHoldTime{std::chrono::steady_clock::now()};
+    std::chrono::steady_clock::time_point lastMasterTelemetryTime{std::chrono::steady_clock::now()};
 
     std::mutex dacMutex;
 };

@@ -77,14 +77,17 @@ public:
     int GetOrderIndex() const { return orderIndex; }
     void SetOrderIndex(int idx) { orderIndex = idx; }
 
+    bool IsLoaded() const { return isLoaded; }
     void SavePreset(const std::string& path);
     void LoadPreset(const std::string& path);
-
     const PluginTelemetry& GetTelemetry() const { return telemetry; }
 
 private:
     void SetupProcessing();
     void UpdateTelemetry(float** outputs, int numSamples, int numChannels);
+
+    bool isLoaded = false;
+    std::chrono::steady_clock::time_point lastTelemetryTime{std::chrono::steady_clock::now()};
 
     std::string dllPath;
     std::string presetPath;

@@ -104,8 +104,23 @@ void ThemeEngine::RegisterBuiltinThemes() {
     availableThemes[nord.name] = nord;
 }
 
+static fs::path GetExecutableDir() {
+    wchar_t buf[MAX_PATH];
+    if (GetModuleFileNameW(nullptr, buf, MAX_PATH) > 0) {
+        return fs::path(buf).parent_path();
+    }
+    return fs::current_path();
+}
+
 void ThemeEngine::ScanThemesDirectory() {
-    std::vector<std::string> searchPaths = { "themes", "../themes" };
+    auto exeDir = GetExecutableDir();
+    std::vector<std::string> searchPaths = {
+        "themes",
+        "../themes",
+        (exeDir / "themes").string(),
+        (exeDir / ".." / "themes").string(),
+        (exeDir / ".." / ".." / ".." / ".." / ".." / "themes").string()
+    };
     for (const auto& dirPath : searchPaths) {
         if (!fs::exists(dirPath)) continue;
         for (const auto& entry : fs::directory_iterator(dirPath)) {

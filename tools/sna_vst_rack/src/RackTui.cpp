@@ -12,7 +12,11 @@ RackTui::RackTui() {
 }
 
 void RackTui::Initialize() {
-    initscr();
+    WINDOW* scr = initscr();
+    if (!scr) {
+        isRunning.store(false);
+        return;
+    }
     cbreak();
     noecho();
     keypad(stdscr, TRUE);
@@ -34,10 +38,13 @@ void RackTui::Initialize() {
 
 void RackTui::Shutdown() {
     isRunning.store(false);
-    endwin();
+    if (stdscr) {
+        endwin();
+    }
 }
 
 void RackTui::Run() {
+    if (!isRunning.load() || !stdscr) return;
     timeBeginPeriod(1);
     while (isRunning.load()) {
         auto now = std::chrono::steady_clock::now();
@@ -358,6 +365,10 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
     size_t count = chain ? chain->GetPluginCount() : 0;
     int rowY = curY + 2;
 
+    int meterX = 63;
+    int meterWidth = (panelW - 4 > meterX + 12) ? (panelW - 4 - meterX) : 25;
+    if (meterWidth > 35) meterWidth = 35;
+
     for (size_t i = 0; i < count && (rowY < curY + panelH - 1); ++i, ++rowY) {
         auto* plugin = chain->GetPlugin(i);
         if (!plugin) continue;
@@ -373,8 +384,13 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
 
         mvwprintw(stdscr, rowY, 3, "%s%2zu", isSel ? "> " : "  ", i + 1);
 
+        bool loaded = plugin->IsLoaded();
         bool bypassed = plugin->IsBypassed();
-        if (bypassed) {
+        if (!loaded) {
+            if (!isSel) ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::StatusWarning);
+            wprintw(stdscr, "   [OFF]");
+            if (!isSel) ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::StatusWarning);
+        } else if (bypassed) {
             if (!isSel) ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::StatusBypass);
             wprintw(stdscr, "   [BYP]");
             if (!isSel) ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::StatusBypass);
@@ -384,7 +400,7 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
             if (!isSel) ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::StatusOk);
         }
 
-        // Plugin title (truncated to 30 chars)
+        // Plugin title (truncated to 28 chars)
         std::string title = plugin->GetWindowTitle();
         if (title.length() > 28) title = title.substr(0, 25) + "...";
         mvwprintw(stdscr, rowY, 16, "%-28s", title.c_str());
@@ -401,12 +417,12 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
 
         mvwprintw(stdscr, rowY, 46, "%s %s ", peakBuf, rmsBuf);
 
-        // Meter drawing
-        DrawMeter(stdscr, rowY, 63, peak, rms, isp, hold, 25, isSel);
-
         if (isSel) {
             ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::SelectionBar);
         }
+
+        // Meter drawing
+        DrawMeter(stdscr, rowY, meterX, peak, rms, isp, hold, meterWidth, isSel);
     }
 
     curY += panelH;

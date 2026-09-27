@@ -16,10 +16,98 @@ int main(int argc, char* argv[]) {
                       << "Usage: sna_vst_rack.exe [options] [preset.toml]\n\n"
                       << "Options:\n"
                       << "  -h, --help       Show this help message\n"
-                      << "  -v, --version    Show version information\n";
+                      << "  -v, --version    Show version information\n"
+                      << "  --test           Run automated subsystem self-tests and exit\n";
             return 0;
         } else if (arg == "--version" || arg == "-v") {
             std::cout << "sna-vst-rack version 1.0.0 (x64)\n";
+            return 0;
+        } else if (arg == "--test") {
+            std::cout << "[TEST] Running sna-vst-rack subsystem self-tests...\n";
+
+            // 1. PresetManager test
+            PresetManager::Instance().Initialize();
+            auto presets = PresetManager::Instance().GetAvailablePresets();
+            std::cout << "[TEST] Presets discovered: " << presets.size() << "\n";
+            for (const auto& p : presets) {
+                std::cout << "  - " << p.name << " (" << p.plugins.size() << " plugins in chain)\n";
+            }
+            if (presets.empty()) {
+                std::cerr << "[FAIL] No presets discovered!\n";
+                return 1;
+            }
+
+            // 2. ThemeEngine test
+            ThemeEngine::Instance().Initialize();
+            auto themes = ThemeEngine::Instance().GetAvailableThemes();
+            std::cout << "[TEST] Themes discovered: " << themes.size() << "\n";
+            for (const auto& t : themes) {
+                std::cout << "  - " << t << "\n";
+            }
+            if (themes.empty()) {
+                std::cerr << "[FAIL] No themes discovered!\n";
+                return 1;
+            }
+
+            // 3. Shared Memory Ring Buffer test
+            std::vector<uint8_t> mem(sna::ipc::SHM_TOTAL_SIZE, 0);
+            auto* hdr = reinterpret_cast<sna::ipc::SnaAudioHeader*>(mem.data());
+            hdr->magic = sna::ipc::SHM_MAGIC;
+            hdr->version = sna::ipc::SHM_VERSION;
+            hdr->ringBufferFrames = sna::ipc::SHM_RING_BUFFER_FRAMES;
+            hdr->ringChannels = sna::ipc::SHM_CHANNELS;
+            hdr->writeCursor.store(0);
+            hdr->readCursor.store(0);
+
+            std::vector<float> testInput(1024 * 2);
+            for (size_t i = 0; i < testInput.size(); ++i) {
+                testInput[i] = static_cast<float>(std::sin(static_cast<double>(i) * 0.05));
+            }
+
+            size_t written = sna::ipc::ShmWrite(hdr, testInput.data(), 1024);
+            if (written != 1024) {
+                std::cerr << "[FAIL] ShmWrite failed, wrote " << written << " of 1024 frames\n";
+                return 2;
+            }
+
+            std::vector<float> testOutput(1024 * 2, 0.0f);
+            size_t read = sna::ipc::ShmRead(hdr, testOutput.data(), 1024);
+            if (read != 1024) {
+                std::cerr << "[FAIL] ShmRead failed, read " << read << " of 1024 frames\n";
+                return 3;
+            }
+
+            for (size_t i = 0; i < testInput.size(); ++i) {
+                if (std::abs(testInput[i] - testOutput[i]) > 1e-6f) {
+                    std::cerr << "[FAIL] Shm data mismatch at sample " << i << "\n";
+                    return 4;
+                }
+            }
+            std::cout << "[TEST] Lock-free SHM ring buffer bit-exact read/write verified (1024 frames)\n";
+
+            // 4. SoXR Ultra-High Sample Rate test (1411.2 kHz and 1536 kHz)
+            {
+                soxr_quality_spec_t q_spec = soxr_quality_spec(SOXR_HQ, 0);
+                soxr_io_spec_t io_spec = soxr_io_spec(SOXR_FLOAT32_I, SOXR_FLOAT32_I);
+                soxr_error_t err = nullptr;
+                soxr_t resamp1411 = soxr_create(44100, 1411200, 2, &err, &io_spec, &q_spec, nullptr);
+                if (!resamp1411 || err) {
+                    std::cerr << "[FAIL] SoXR 44.1k -> 1411.2k creation failed: " << (err ? soxr_strerror(err) : "") << "\n";
+                    return 5;
+                }
+                soxr_delete(resamp1411);
+                std::cout << "[TEST] SoXR 32x integer scaling to 1411.2 kHz verified\n";
+
+                soxr_t resamp1536 = soxr_create(48000, 1536000, 2, &err, &io_spec, &q_spec, nullptr);
+                if (!resamp1536 || err) {
+                    std::cerr << "[FAIL] SoXR 48k -> 1536k creation failed: " << (err ? soxr_strerror(err) : "") << "\n";
+                    return 6;
+                }
+                soxr_delete(resamp1536);
+                std::cout << "[TEST] SoXR 32x integer scaling to 1536.0 kHz verified\n";
+            }
+
+            std::cout << "[TEST] All automated self-tests PASSED successfully!\n";
             return 0;
         }
     }

@@ -16,6 +16,7 @@ static constexpr const wchar_t* SHM_EVENT_AUDIO_READY = L"Local\\SnaVstRack_Audi
 static constexpr const wchar_t* SHM_EVENT_BUFFER_NEEDED = L"Local\\SnaVstRack_BufferNeeded";
 
 static constexpr uint32_t SHM_RING_BUFFER_FRAMES = 262144; // 2^18 frames (~170ms at 1536kHz, ~5.9s at 44.1kHz)
+static_assert((SHM_RING_BUFFER_FRAMES & (SHM_RING_BUFFER_FRAMES - 1)) == 0, "SHM_RING_BUFFER_FRAMES must be a power of 2");
 static constexpr uint32_t SHM_CHANNELS = 2; // Stereo interleaved float32
 
 enum TransportState : uint32_t {
@@ -124,6 +125,12 @@ inline size_t ShmRead(SnaAudioHeader* header, float* dstFrames, size_t frameCoun
 
     header->readCursor.fetch_add(toRead, std::memory_order_release);
     return toRead;
+}
+
+inline void ShmFlush(SnaAudioHeader* header) {
+    if (!header) return;
+    uint64_t w = header->writeCursor.load(std::memory_order_acquire);
+    header->readCursor.store(w, std::memory_order_release);
 }
 
 } // namespace ipc
