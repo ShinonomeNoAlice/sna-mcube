@@ -52,6 +52,7 @@ struct SnaAudioHeader {
     std::atomic<uint32_t> clientPid;         // PID of musikcube process
     std::atomic<uint64_t> clientHeartbeatMs; // Timestamp of last client activity
     std::atomic<uint32_t> dacReady;          // 1 when WASAPI DAC is initialised and streaming; 0 during pause re-init
+    std::atomic<uint32_t> flushGeneration;   // Incremented on Stop/Seek to signal buffer flush to rack
 };
 #pragma pack(pop)
 
@@ -74,6 +75,9 @@ inline uint64_t ShmFramesAvailableToWrite(const SnaAudioHeader* header) {
 }
 
 inline uint64_t ShmFramesAvailableToRead(const SnaAudioHeader* header) {
+    if (!header || header->transportState.load(std::memory_order_acquire) != TransportPlaying) {
+        return 0;
+    }
     uint64_t w = header->writeCursor.load(std::memory_order_acquire);
     uint64_t r = header->readCursor.load(std::memory_order_acquire);
     return (w >= r) ? (w - r) : 0;
@@ -107,6 +111,9 @@ inline size_t ShmWrite(SnaAudioHeader* header, const float* srcFrames, size_t fr
 
 inline size_t ShmRead(SnaAudioHeader* header, float* dstFrames, size_t frameCount) {
     if (!header || !dstFrames || frameCount == 0) return 0;
+    if (header->transportState.load(std::memory_order_acquire) != TransportPlaying) {
+        return 0;
+    }
 
     uint64_t available = ShmFramesAvailableToRead(header);
     size_t toRead = static_cast<size_t>((std::min)(static_cast<uint64_t>(frameCount), available));

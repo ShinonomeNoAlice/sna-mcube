@@ -88,9 +88,11 @@ private:
     void CloseWasapiDac();
 
     void AudioThreadProc();
+    bool RenderNextBlock(UINT32 framesNeeded);
 
     std::atomic<bool> isRunning{false};
     std::thread audioThread;
+    uint32_t lastSeenFlushGen = 0;
 
     // Shared Memory IPC
     HANDLE hMapFile = nullptr;

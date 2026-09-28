@@ -59,11 +59,14 @@ private:
 };
 
 SnaVstTrackOut::SnaVstTrackOut() {
-    EnsureShmConnected();
+    // Lazy connect: do not connect to shared memory on construction.
+    // Query instances (used by settings layouts, plugin enumeration, etc.) will never touch shared memory.
 }
 
 SnaVstTrackOut::~SnaVstTrackOut() {
-    Stop();
+    if (this->isPlaying || this->isPaused) {
+        Stop();
+    }
     DisconnectShm();
 }
 
@@ -113,6 +116,7 @@ bool SnaVstTrackOut::EnsureShmConnected() {
         this->header->inputChannels = 2;
         this->header->writeCursor.store(0, std::memory_order_relaxed);
         this->header->readCursor.store(0, std::memory_order_relaxed);
+        this->header->flushGeneration.store(0, std::memory_order_relaxed);
     }
 
     this->header->clientPid.store(GetCurrentProcessId(), std::memory_order_release);
@@ -130,8 +134,8 @@ bool SnaVstTrackOut::EnsureShmConnected() {
 }
 
 void SnaVstTrackOut::DisconnectShm() {
+    Lock lock(this->mutex);
     if (this->header) {
-        this->header->transportState.store(sna::ipc::TransportStopped, std::memory_order_release);
         UnmapViewOfFile(this->header);
         this->header = nullptr;
     }
@@ -150,6 +154,9 @@ void SnaVstTrackOut::DisconnectShm() {
 }
 
 void SnaVstTrackOut::Pause() {
+    if (!this->isPlaying && !this->isPaused) {
+        return;
+    }
     this->isPaused = true;
     Lock lock(this->mutex);
     if (this->header) {
@@ -162,6 +169,7 @@ void SnaVstTrackOut::Pause() {
 
 void SnaVstTrackOut::Resume() {
     this->isPaused = false;
+    this->isPlaying = true;
     Lock lock(this->mutex);
     if (this->header) {
         this->header->transportState.store(sna::ipc::TransportPlaying, std::memory_order_release);
@@ -180,11 +188,15 @@ double SnaVstTrackOut::GetVolume() {
 }
 
 void SnaVstTrackOut::Stop() {
+    if (!this->isPlaying && !this->isPaused) {
+        return;
+    }
     this->isPlaying = false;
     this->isPaused = false;
     Lock lock(this->mutex);
     if (this->header) {
         this->header->transportState.store(sna::ipc::TransportStopped, std::memory_order_release);
+        this->header->flushGeneration.fetch_add(1, std::memory_order_release);
         // Flush the ring synchronously so stale audio from the current track never
         // plays into the next one. The rack also clears its resampler staging when
         // it sees TransportStopped, but there is a race window where Play() for the
@@ -356,12 +368,15 @@ OutputState SnaVstTrackOut::Play(IBuffer *buffer, IBufferProvider *provider) {
         SetEvent(this->hAudioReady);
     }
 
+    lock.unlock();
+
     provider->OnBufferProcessed(buffer);
     return OutputState::BufferWritten;
 }
 
 double SnaVstTrackOut::Latency() {
-    Lock lock(this->mutex);
+    // Lock-free read: all fields are atomics or PODs in shared memory.
+    // Do NOT lock this->mutex here to prevent deadlocks with Player::queueMutex on UI thread.
     if (!this->header) return 0.0;
 
     uint32_t inRate = this->header->inputSampleRate ? this->header->inputSampleRate : 44100;
@@ -380,7 +395,7 @@ void SnaVstTrackOut::Drain() {
     // NOTE: Do NOT hold the mutex here while sleeping — Play() needs the same
     // mutex to write audio into the ring, so holding it would prevent the ring
     // from ever draining and cause a guaranteed 2-second hang on every track change.
-    if (!this->header) return;
+    if (!this->header || !this->isPlaying) return;
 
     auto start = std::chrono::steady_clock::now();
     while (this->isPlaying && !this->isPaused) {
