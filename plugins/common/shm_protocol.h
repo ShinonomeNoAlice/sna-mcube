@@ -68,19 +68,21 @@ inline const float* GetShmAudioData(const SnaAudioHeader* header) {
 }
 
 inline uint64_t ShmFramesAvailableToWrite(const SnaAudioHeader* header) {
+    if (!header) return 0;
     uint64_t w = header->writeCursor.load(std::memory_order_acquire);
     uint64_t r = header->readCursor.load(std::memory_order_acquire);
-    uint64_t occupied = (w >= r) ? (w - r) : 0;
+    if (w < r) return 0;
+    uint64_t occupied = w - r;
     return (occupied < header->ringBufferFrames) ? (header->ringBufferFrames - occupied) : 0;
 }
 
 inline uint64_t ShmFramesAvailableToRead(const SnaAudioHeader* header) {
-    if (!header || header->transportState.load(std::memory_order_acquire) != TransportPlaying) {
-        return 0;
-    }
+    if (!header) return 0;
     uint64_t w = header->writeCursor.load(std::memory_order_acquire);
     uint64_t r = header->readCursor.load(std::memory_order_acquire);
-    return (w >= r) ? (w - r) : 0;
+    if (w < r) return 0;
+    uint64_t occupied = w - r;
+    return (std::min)(occupied, static_cast<uint64_t>(header->ringBufferFrames));
 }
 
 inline size_t ShmWrite(SnaAudioHeader* header, const float* srcFrames, size_t frameCount) {
@@ -111,9 +113,6 @@ inline size_t ShmWrite(SnaAudioHeader* header, const float* srcFrames, size_t fr
 
 inline size_t ShmRead(SnaAudioHeader* header, float* dstFrames, size_t frameCount) {
     if (!header || !dstFrames || frameCount == 0) return 0;
-    if (header->transportState.load(std::memory_order_acquire) != TransportPlaying) {
-        return 0;
-    }
 
     uint64_t available = ShmFramesAvailableToRead(header);
     size_t toRead = static_cast<size_t>((std::min)(static_cast<uint64_t>(frameCount), available));

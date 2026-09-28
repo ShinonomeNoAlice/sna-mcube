@@ -687,122 +687,82 @@ void RackAudioEngine::AudioThreadProc() {
     DWORD taskIndex = 0;
     mmcssHandle = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
 
-    if (audioClient) {
-        audioClient->Start();
-    }
-
+    bool wasapiStopped = true;
     bool wasapiPaused = false;
     lastSeenFlushGen = shmHeader ? shmHeader->flushGeneration.load(std::memory_order_relaxed) : 0;
 
+    // Ensure audio client starts in stopped state if it was primed with silence in InitWasapiDac
+    if (audioClient) {
+        audioClient->Stop();
+        audioClient->Reset();
+    }
+
     while (isRunning.load()) {
-        // ── WASAPI exclusive-mode pause / resume ─────────────────────────────
+        // ── WASAPI exclusive-mode stop / pause / resume ─────────────────────
         {
             auto ts = GetTransportState();
 
-            if (ts == sna::ipc::TransportPaused && !wasapiPaused) {
-                // First tick of pause: release audio client so other apps can
-                // acquire exclusive mode while we're paused.
-                wasapiPaused = true;
-                if (audioClient) {
-                    audioClient->Stop();
-                    if (pausedUnplayedStaging.empty() && !recentOutputFloats.empty()) {
-                        UINT32 unplayedFrames = 0;
-                        if (SUCCEEDED(audioClient->GetCurrentPadding(&unplayedFrames)) && unplayedFrames > 0) {
-                            size_t availFrames = recentOutputFloats.size() / 2;
-                            if (unplayedFrames > availFrames) {
-                                unplayedFrames = static_cast<UINT32>(availFrames);
-                            }
-                            if (unplayedFrames > 0) {
-                                pausedUnplayedStaging.assign(
-                                    recentOutputFloats.end() - (unplayedFrames * 2),
-                                    recentOutputFloats.end()
-                                );
-                                LogInfo("Preserved " + std::to_string(unplayedFrames) + " unplayed frames on Pause");
-                            }
-                        }
+            if (ts == sna::ipc::TransportStopped) {
+                if (!wasapiStopped) {
+                    wasapiStopped = true;
+                    wasapiPaused = false;
+                    if (audioClient) {
+                        audioClient->Stop();
+                        audioClient->Reset();
+                        LogInfo("Stopped WASAPI exclusive stream");
                     }
-                    audioClient->Release();
-                    audioClient = nullptr;
                 }
-                if (renderClient) { renderClient->Release(); renderClient = nullptr; }
-                if (hAudioEvent) { CloseHandle(hAudioEvent); hAudioEvent = nullptr; }
-                outputBufferFrames = 0;
-                recentOutputFloats.clear();
-                // Do NOT discard resampleOutputStaging or resampleInputStaging on pause!
-                // Those frames were already read from the ring buffer and must be
-                // preserved so resume continues seamlessly with zero skipped frames.
-                // Signal plugin to hold the decoder blocked while the DAC is
-                // absent — prevents position from advancing during re-init.
-                if (shmHeader) {
-                    shmHeader->dacReady.store(0, std::memory_order_release);
-                    shmHeader->dacLatencyFrames = 0;
+                if (hAudioReady) {
+                    WaitForSingleObject(hAudioReady, 20);
+                } else {
+                    Sleep(20);
                 }
+                continue;
             }
 
-            if (wasapiPaused) {
-                if (ts == sna::ipc::TransportPaused) {
-                    if (hAudioReady) {
-                        WaitForSingleObject(hAudioReady, 20);
-                    } else {
-                        Sleep(20);
-                    }
-                    continue;
-                }
-
-                // Transport changed from Paused: synchronously re-acquire WASAPI EM.
-                bool resumeOk = false;
-                if (device) {
-                    // Use pre-cached duration candidates (cachedBufferDuration is first,
-                    // avoiding AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED and eliminating runtime
-                    // device period query allocations/activations).
-                    const auto& candidates = !cachedDurationCandidates.empty()
-                        ? cachedDurationCandidates
-                        : (cachedBufferDuration > 0 ? std::vector<REFERENCE_TIME>{ cachedBufferDuration } : std::vector<REFERENCE_TIME>{ static_cast<REFERENCE_TIME>(configuredBufferMs * REFTIMES_PER_MILLISEC) });
-
-                    for (REFERENCE_TIME dur : candidates) {
-                        hAudioEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-                        HRESULT hr = InitializeAudioClientWithAlignment(device, audioClient, configuredDacRate, dur, waveFormat);
-                        if (SUCCEEDED(hr) && audioClient) {
-                            bool ok = SUCCEEDED(audioClient->SetEventHandle(hAudioEvent));
-                            ok = ok && SUCCEEDED(audioClient->GetService(__uuidof(IAudioRenderClient), (void**)&renderClient));
-                            if (ok) {
-                                audioClient->GetBufferSize(&outputBufferFrames);
-                                // Render and commit initial audio block (Buffer 0) containing preserved
-                                // unplayed frames from pause and any next frames, avoiding a dead silence gap.
-                                RenderNextBlock(outputBufferFrames);
-                                audioClient->Start();
-                                // Unblock the decoder — audio is flowing again.
-                                if (shmHeader) {
-                                    shmHeader->dacLatencyFrames = outputBufferFrames;
-                                    shmHeader->dacReady.store(1, std::memory_order_release);
-                                }
-                                if (hBufferNeeded) {
-                                    SetEvent(hBufferNeeded);
-                                }
-                                resumeOk = true;
-                                break;
-                            }
-                        }
-                        // This candidate failed — release partial state and try the next one.
-                        if (audioClient) { audioClient->Release(); audioClient = nullptr; }
-                        if (hAudioEvent) { CloseHandle(hAudioEvent); hAudioEvent = nullptr; }
-                        renderClient = nullptr;
+            if (ts == sna::ipc::TransportPaused) {
+                if (!wasapiPaused) {
+                    wasapiPaused = true;
+                    if (audioClient) {
+                        audioClient->Stop();
+                        LogInfo("Paused WASAPI exclusive stream");
                     }
                 }
-
-                if (resumeOk) {
-                    wasapiPaused = false;
+                if (hAudioReady) {
+                    WaitForSingleObject(hAudioReady, 20);
                 } else {
-                    // Do NOT set wasapiPaused = false on failure!
-                    // Retain wasapiPaused = true so that we retry on the next tick instead
-                    // of being stuck permanently with audioClient == nullptr.
-                    if (hAudioReady) {
-                        WaitForSingleObject(hAudioReady, 10);
-                    } else {
-                        Sleep(10);
-                    }
-                    continue;
+                    Sleep(20);
                 }
+                continue;
+            }
+
+            // ts == TransportPlaying:
+            if (wasapiStopped) {
+                // Starting fresh from stop: render initial audio buffer (Buffer 0) and start DAC
+                RenderNextBlock(outputBufferFrames);
+                if (audioClient) {
+                    HRESULT hr = audioClient->Start();
+                    if (SUCCEEDED(hr)) {
+                        LogInfo("Started WASAPI exclusive stream from stop");
+                    } else {
+                        LogWarning("audioClient->Start failed from stop (" + std::to_string(hr) + ")");
+                    }
+                }
+                wasapiStopped = false;
+                wasapiPaused = false;
+            } else if (wasapiPaused) {
+                // Resumed from pause: restart the audio client directly so
+                // playback continues immediately from the exact paused position with
+                // zero silence gap, zero skipped audio, and no DAC clock relock delay.
+                if (audioClient) {
+                    HRESULT hr = audioClient->Start();
+                    if (SUCCEEDED(hr)) {
+                        LogInfo("Resumed WASAPI exclusive stream");
+                    } else {
+                        LogWarning("audioClient->Start failed on Resume (" + std::to_string(hr) + ")");
+                    }
+                }
+                wasapiPaused = false;
             }
         }
         // ─────────────────────────────────────────────────────────────────────
@@ -875,6 +835,11 @@ bool RackAudioEngine::RenderNextBlock(UINT32 framesNeeded) {
         recentOutputFloats.clear();
         if (resampler) {
             soxr_clear(resampler);
+        }
+        if (audioClient && flushRequested) {
+            audioClient->Stop();
+            audioClient->Reset();
+            audioClient->Start();
         }
     }
 

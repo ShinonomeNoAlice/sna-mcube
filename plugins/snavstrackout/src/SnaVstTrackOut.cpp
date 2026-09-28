@@ -160,6 +160,8 @@ void SnaVstTrackOut::Pause() {
     this->isPaused = true;
     Lock lock(this->mutex);
     if (this->header) {
+        this->header->clientHeartbeatMs.store(GetTickCount64(), std::memory_order_release);
+        this->header->clientConnected.store(1, std::memory_order_release);
         this->header->transportState.store(sna::ipc::TransportPaused, std::memory_order_release);
     }
     if (this->hAudioReady) {
@@ -172,6 +174,8 @@ void SnaVstTrackOut::Resume() {
     this->isPlaying = true;
     Lock lock(this->mutex);
     if (this->header) {
+        this->header->clientHeartbeatMs.store(GetTickCount64(), std::memory_order_release);
+        this->header->clientConnected.store(1, std::memory_order_release);
         this->header->transportState.store(sna::ipc::TransportPlaying, std::memory_order_release);
     }
     if (this->hAudioReady) {
