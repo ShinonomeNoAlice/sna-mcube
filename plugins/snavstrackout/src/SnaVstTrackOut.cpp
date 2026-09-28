@@ -155,6 +155,9 @@ void SnaVstTrackOut::Pause() {
     if (this->header) {
         this->header->transportState.store(sna::ipc::TransportPaused, std::memory_order_release);
     }
+    if (this->hAudioReady) {
+        SetEvent(this->hAudioReady);
+    }
 }
 
 void SnaVstTrackOut::Resume() {
@@ -162,6 +165,9 @@ void SnaVstTrackOut::Resume() {
     Lock lock(this->mutex);
     if (this->header) {
         this->header->transportState.store(sna::ipc::TransportPlaying, std::memory_order_release);
+    }
+    if (this->hAudioReady) {
+        SetEvent(this->hAudioReady);
     }
 }
 
@@ -200,6 +206,39 @@ OutputState SnaVstTrackOut::Play(IBuffer *buffer, IBufferProvider *provider) {
 
     if (!EnsureShmConnected()) {
         return OutputState::FormatError;
+    }
+
+    // If the rack is running but its DAC is not yet ready (re-initialising after
+    // an unpause), wait briefly for it to become ready rather than returning InvalidState.
+    // Returning a negative error code (InvalidState) causes Player.cpp to fall back
+    // to a 1000ms sleep, resulting in severe and inconsistent unpause latency.
+    if (this->header->rackRunning.load(std::memory_order_acquire) &&
+        !this->header->dacReady.load(std::memory_order_acquire)) {
+        auto waitStart = std::chrono::steady_clock::now();
+        while (!this->isPaused &&
+               this->header->rackRunning.load(std::memory_order_acquire) &&
+               !this->header->dacReady.load(std::memory_order_acquire)) {
+            if (this->hBufferNeeded) {
+                WaitForSingleObject(this->hBufferNeeded, 5);
+            } else {
+                Sleep(2);
+            }
+            auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - waitStart).count();
+            if (elapsed > 100) {
+                break;
+            }
+        }
+
+        if (this->isPaused) {
+            return OutputState::InvalidState;
+        }
+
+        if (!this->header->dacReady.load(std::memory_order_acquire)) {
+            // Still not ready after waiting: return positive retry duration (5ms)
+            // so Player.cpp retries promptly without the 1000ms default fallback.
+            return static_cast<OutputState>(5);
+        }
     }
 
     size_t samples = buffer->Samples();
@@ -276,7 +315,9 @@ OutputState SnaVstTrackOut::Play(IBuffer *buffer, IBufferProvider *provider) {
     this->header->clientPid.store(GetCurrentProcessId(), std::memory_order_release);
     this->header->clientHeartbeatMs.store(GetTickCount64(), std::memory_order_release);
     this->header->clientConnected.store(1, std::memory_order_release);
-    this->header->transportState.store(sna::ipc::TransportPlaying, std::memory_order_release);
+    if (!this->isPaused) {
+        this->header->transportState.store(sna::ipc::TransportPlaying, std::memory_order_release);
+    }
     this->isPlaying = true;
 
     // Check available space and wait on BufferNeeded event
@@ -297,6 +338,10 @@ OutputState SnaVstTrackOut::Play(IBuffer *buffer, IBufferProvider *provider) {
         if (elapsed > 100) {
             break;
         }
+    }
+
+    if (this->isPaused) {
+        return OutputState::InvalidState;
     }
 
     if (available < frames) {

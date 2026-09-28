@@ -111,6 +111,8 @@ private:
     std::string oversamplingMode = "Max (Integer Scaling)";
 
     uint32_t configuredDacRate = 44100;
+    REFERENCE_TIME cachedBufferDuration = 0; // Exact aligned duration cached after InitWasapiDac
+    std::vector<REFERENCE_TIME> cachedDurationCandidates;
     TargetFormatType targetFormat = FormatFloat32;
     WAVEFORMATEXTENSIBLE waveFormat{};
     UINT32 outputBufferFrames = 0;
@@ -133,6 +135,8 @@ private:
     std::vector<float> tempResampleOut;
     std::vector<float> dspProcessBuffer;
     std::vector<uint8_t> dacOutputStaging;
+    std::vector<float> recentOutputFloats;
+    std::vector<float> pausedUnplayedStaging;
 
     std::unique_ptr<VstChain> vstChain;
 

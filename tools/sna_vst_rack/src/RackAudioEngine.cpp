@@ -361,6 +361,22 @@ bool RackAudioEngine::InitWasapiDac() {
     hr = audioClient->GetBufferSize(&outputBufferFrames);
     if (FAILED(hr)) return false;
 
+    // Cache the exact aligned duration so that resume-from-pause can pass it
+    // directly and skip the AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED two-pass retry.
+    cachedBufferDuration = (configuredDacRate > 0)
+        ? static_cast<REFERENCE_TIME>((10000000.0 * outputBufferFrames / configuredDacRate) + 0.5)
+        : static_cast<REFERENCE_TIME>(configuredBufferMs * REFTIMES_PER_MILLISEC);
+
+    cachedDurationCandidates.clear();
+    if (cachedBufferDuration > 0) {
+        cachedDurationCandidates.push_back(cachedBufferDuration);
+    }
+    for (REFERENCE_TIME d : durationCandidates) {
+        if (std::find(cachedDurationCandidates.begin(), cachedDurationCandidates.end(), d) == cachedDurationCandidates.end()) {
+            cachedDurationCandidates.push_back(d);
+        }
+    }
+
     hAudioEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     hr = audioClient->SetEventHandle(hAudioEvent);
     if (FAILED(hr)) return false;
@@ -393,6 +409,7 @@ bool RackAudioEngine::InitWasapiDac() {
         shmHeader->dacSampleRate = configuredDacRate;
         shmHeader->dacLatencyFrames = outputBufferFrames;
         shmHeader->dacChannels = 2;
+        shmHeader->dacReady.store(1, std::memory_order_release);
     }
 
     if (vstChain) {
@@ -403,6 +420,10 @@ bool RackAudioEngine::InitWasapiDac() {
 }
 
 void RackAudioEngine::CloseWasapiDac() {
+    if (shmHeader) {
+        shmHeader->dacReady.store(0, std::memory_order_release);
+        shmHeader->dacLatencyFrames = 0;
+    }
     if (audioClient) {
         audioClient->Stop();
         audioClient->Release();
@@ -433,6 +454,10 @@ void RackAudioEngine::CloseWasapiDac() {
     resampleInputStaging.clear();
     resampleOutputStaging.clear();
     tempResampleOut.clear();
+    pausedUnplayedStaging.clear();
+    recentOutputFloats.clear();
+    cachedBufferDuration = 0;
+    cachedDurationCandidates.clear();
 }
 
 bool RackAudioEngine::Start() {
@@ -676,65 +701,107 @@ void RackAudioEngine::AudioThreadProc() {
                 // acquire exclusive mode while we're paused.
                 wasapiPaused = true;
                 if (audioClient) {
+                    if (pausedUnplayedStaging.empty() && !recentOutputFloats.empty()) {
+                        UINT32 unplayedFrames = 0;
+                        if (SUCCEEDED(audioClient->GetCurrentPadding(&unplayedFrames)) && unplayedFrames > 0) {
+                            size_t availFrames = recentOutputFloats.size() / 2;
+                            if (unplayedFrames > availFrames) {
+                                unplayedFrames = static_cast<UINT32>(availFrames);
+                            }
+                            if (unplayedFrames > 0) {
+                                pausedUnplayedStaging.assign(
+                                    recentOutputFloats.end() - (unplayedFrames * 2),
+                                    recentOutputFloats.end()
+                                );
+                                LogInfo("Preserved " + std::to_string(unplayedFrames) + " unplayed frames on Pause");
+                            }
+                        }
+                    }
                     audioClient->Stop();
                     audioClient->Release();
                     audioClient = nullptr;
                 }
-                if (renderClient) {
-                    renderClient->Release();
-                    renderClient = nullptr;
-                }
-                if (hAudioEvent) {
-                    CloseHandle(hAudioEvent);
-                    hAudioEvent = nullptr;
-                }
+                if (renderClient) { renderClient->Release(); renderClient = nullptr; }
+                if (hAudioEvent) { CloseHandle(hAudioEvent); hAudioEvent = nullptr; }
                 outputBufferFrames = 0;
-                // Discard only resampler output staging; ring buffer is preserved
-                // so that resume plays back from exactly where we left off.
-                resampleOutputStaging.clear();
+                recentOutputFloats.clear();
+                // Do NOT discard resampleOutputStaging or resampleInputStaging on pause!
+                // Those frames were already read from the ring buffer and must be
+                // preserved so resume continues seamlessly with zero skipped frames.
+                // Signal plugin to hold the decoder blocked while the DAC is
+                // absent — prevents position from advancing during re-init.
+                if (shmHeader) {
+                    shmHeader->dacReady.store(0, std::memory_order_release);
+                    shmHeader->dacLatencyFrames = 0;
+                }
             }
 
             if (wasapiPaused) {
                 if (ts == sna::ipc::TransportPaused) {
-                    Sleep(50);
+                    if (hAudioReady) {
+                        WaitForSingleObject(hAudioReady, 20);
+                    } else {
+                        Sleep(20);
+                    }
                     continue;
                 }
-                // Transport changed from Paused (e.g. Resume or Stop+new track):
-                // re-acquire WASAPI exclusive mode using the already-negotiated format.
-                wasapiPaused = false;
+
+                // Transport changed from Paused: synchronously re-acquire WASAPI EM.
+                bool resumeOk = false;
                 if (device) {
-                    hAudioEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-                    REFERENCE_TIME resumeDuration = static_cast<REFERENCE_TIME>(configuredBufferMs * REFTIMES_PER_MILLISEC);
-                    HRESULT hr = InitializeAudioClientWithAlignment(device, audioClient, configuredDacRate, resumeDuration, waveFormat);
-                    if (SUCCEEDED(hr) && audioClient) {
-                        bool ok = SUCCEEDED(audioClient->SetEventHandle(hAudioEvent));
-                        ok = ok && SUCCEEDED(audioClient->GetService(__uuidof(IAudioRenderClient), (void**)&renderClient));
-                        if (ok) {
-                            audioClient->GetBufferSize(&outputBufferFrames);
-                            // Prefill with silence to avoid initial pop
-                            BYTE* pData = nullptr;
-                            if (SUCCEEDED(renderClient->GetBuffer(outputBufferFrames, &pData)) && pData) {
-                                memset(pData, 0, outputBufferFrames * waveFormat.Format.nBlockAlign);
-                                renderClient->ReleaseBuffer(outputBufferFrames, 0);
+                    // Use pre-cached duration candidates (cachedBufferDuration is first,
+                    // avoiding AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED and eliminating runtime
+                    // device period query allocations/activations).
+                    const auto& candidates = !cachedDurationCandidates.empty()
+                        ? cachedDurationCandidates
+                        : (cachedBufferDuration > 0 ? std::vector<REFERENCE_TIME>{ cachedBufferDuration } : std::vector<REFERENCE_TIME>{ static_cast<REFERENCE_TIME>(configuredBufferMs * REFTIMES_PER_MILLISEC) });
+
+                    for (REFERENCE_TIME dur : candidates) {
+                        hAudioEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+                        HRESULT hr = InitializeAudioClientWithAlignment(device, audioClient, configuredDacRate, dur, waveFormat);
+                        if (SUCCEEDED(hr) && audioClient) {
+                            bool ok = SUCCEEDED(audioClient->SetEventHandle(hAudioEvent));
+                            ok = ok && SUCCEEDED(audioClient->GetService(__uuidof(IAudioRenderClient), (void**)&renderClient));
+                            if (ok) {
+                                audioClient->GetBufferSize(&outputBufferFrames);
+                                // Prefill with silence to avoid an initial pop on resume.
+                                BYTE* pData = nullptr;
+                                if (SUCCEEDED(renderClient->GetBuffer(outputBufferFrames, &pData)) && pData) {
+                                    memset(pData, 0, outputBufferFrames * waveFormat.Format.nBlockAlign);
+                                    renderClient->ReleaseBuffer(outputBufferFrames, 0);
+                                }
+                                audioClient->Start();
+                                // Unblock the decoder — audio is flowing again.
+                                if (shmHeader) {
+                                    shmHeader->dacLatencyFrames = outputBufferFrames;
+                                    shmHeader->dacReady.store(1, std::memory_order_release);
+                                }
+                                if (hBufferNeeded) {
+                                    SetEvent(hBufferNeeded);
+                                }
+                                resumeOk = true;
+                                break;
                             }
-                            audioClient->Start();
-                            if (shmHeader) {
-                                shmHeader->dacLatencyFrames = outputBufferFrames;
-                            }
-                            // NOTE: do NOT arm settlingFramesRemaining here.
-                            // Settling time exists to let the DAC hardware stabilise
-                            // after being programmed for a *new* sample rate. On unpause
-                            // we re-open the client with the same format on the same
-                            // device — no stabilisation period is needed or desired.
-                        } else {
-                            // Partial init failed; let the null-check below handle it
-                            if (audioClient) { audioClient->Release(); audioClient = nullptr; }
-                            if (hAudioEvent) { CloseHandle(hAudioEvent); hAudioEvent = nullptr; }
                         }
-                    } else {
+                        // This candidate failed — release partial state and try the next one.
                         if (audioClient) { audioClient->Release(); audioClient = nullptr; }
                         if (hAudioEvent) { CloseHandle(hAudioEvent); hAudioEvent = nullptr; }
+                        renderClient = nullptr;
                     }
+                }
+
+                if (resumeOk) {
+                    wasapiPaused = false;
+                } else {
+                    // Do NOT set wasapiPaused = false on failure!
+                    // Retain wasapiPaused = true so that we retry on the next tick instead
+                    // of being stuck permanently with audioClient == nullptr.
+                    if (hAudioReady) {
+                        WaitForSingleObject(hAudioReady, 10);
+                    } else {
+                        Sleep(10);
+                    }
+                    continue;
                 }
             }
         }
@@ -766,13 +833,14 @@ void RackAudioEngine::AudioThreadProc() {
             dspProcessBuffer.resize(framesNeeded * 2);
         }
 
-        uint64_t initialAvail = (shmHeader) ? sna::ipc::ShmFramesAvailableToRead(shmHeader) : 0;
         auto transportNow = GetTransportState();
         if (transportNow == sna::ipc::TransportStopped) {
             // The plugin's Stop() already flushed the ring synchronously; just clear
             // the resampler staging so no stale audio spills into the next track.
             resampleInputStaging.clear();
             resampleOutputStaging.clear();
+            pausedUnplayedStaging.clear();
+            recentOutputFloats.clear();
             if (resampler) {
                 soxr_clear(resampler);
             }
@@ -784,133 +852,149 @@ void RackAudioEngine::AudioThreadProc() {
             settlingFramesRemaining.fetch_sub(toSettle, std::memory_order_relaxed);
             std::memset(dspProcessBuffer.data(), 0, framesNeeded * 2 * sizeof(float));
             if (hBufferNeeded) SetEvent(hBufferNeeded);
-        } else if (configuredDacRate == inRate) {
-            // Native rate: direct read
-            size_t read = 0;
-            if (shmHeader && (GetTransportState() == sna::ipc::TransportPlaying || initialAvail > 0)) {
-                read = sna::ipc::ShmRead(shmHeader, dspProcessBuffer.data(), framesNeeded);
-            }
-            if (read < framesNeeded) {
-                std::memset(dspProcessBuffer.data() + (read * 2), 0, (framesNeeded - read) * 2 * sizeof(float));
-                if (GetTransportState() == sna::ipc::TransportPlaying) {
-                    underrunCount.fetch_add(1, std::memory_order_relaxed);
-                }
-            }
-            if (hBufferNeeded) SetEvent(hBufferNeeded);
         } else {
-            // Need SoXR streaming resampling up to 1536 kHz
-            if (!resampler || resamplerInRate != inRate || resamplerOutRate != configuredDacRate) {
-                if (resampler) {
-                    soxr_delete(resampler);
-                    resampler = nullptr;
-                }
-                unsigned long recipe = SOXR_VHQ;
-                if (soxrQuality == "High") recipe = SOXR_HQ;
-                else if (soxrQuality == "Medium") recipe = SOXR_MQ;
-                else if (soxrQuality == "Low") recipe = SOXR_LQ;
-
-                soxr_quality_spec_t q_spec = soxr_quality_spec(recipe, 0);
-                soxr_io_spec_t io_spec = soxr_io_spec(SOXR_FLOAT32_I, SOXR_FLOAT32_I);
-                soxr_error_t err = nullptr;
-                resampler = soxr_create(inRate, configuredDacRate, 2, &err, &io_spec, &q_spec, nullptr);
-                if (!resampler || err) {
-                    LogError(std::string("soxr_create failed: ") + (err ? soxr_strerror(err) : "unknown error"));
-                    resampler = nullptr;
-                }
-                resamplerInRate = inRate;
-                resamplerOutRate = configuredDacRate;
-                resampleInputStaging.clear();
-                resampleOutputStaging.clear();
+            size_t takeFromUnplayed = 0;
+            if (!pausedUnplayedStaging.empty()) {
+                size_t unplayedAvail = pausedUnplayedStaging.size() / 2;
+                takeFromUnplayed = (std::min)(unplayedAvail, static_cast<size_t>(framesNeeded));
+                std::memcpy(dspProcessBuffer.data(), pausedUnplayedStaging.data(), takeFromUnplayed * 2 * sizeof(float));
+                pausedUnplayedStaging.erase(pausedUnplayedStaging.begin(), pausedUnplayedStaging.begin() + (takeFromUnplayed * 2));
             }
 
-            if (resampler) {
-                // While we don't have enough resampled output frames for the DAC, fetch input and resample
-                while (resampleOutputStaging.size() < framesNeeded * 2 && 
-                       shmHeader && (GetTransportState() == sna::ipc::TransportPlaying || sna::ipc::ShmFramesAvailableToRead(shmHeader) > 0 || !resampleInputStaging.empty())) {
-                    
-                    uint64_t availInShm = sna::ipc::ShmFramesAvailableToRead(shmHeader);
-                    if (availInShm == 0 && resampleInputStaging.empty()) {
-                        break; // No more input available in ring buffer
+            size_t missingFrames = framesNeeded - takeFromUnplayed;
+            float* targetPtr = dspProcessBuffer.data() + (takeFromUnplayed * 2);
+
+            if (missingFrames > 0) {
+                if (configuredDacRate == inRate) {
+                    // Native rate: direct read
+                    size_t read = 0;
+                    if (shmHeader && GetTransportState() == sna::ipc::TransportPlaying) {
+                        read = sna::ipc::ShmRead(shmHeader, targetPtr, missingFrames);
                     }
-
-                    size_t outFramesMissing = framesNeeded - (resampleOutputStaging.size() / 2);
-                    size_t inFramesWanted = static_cast<size_t>(std::ceil(static_cast<double>(outFramesMissing) * inRate / configuredDacRate)) + 32;
-                    size_t inToRead = (std::min)(static_cast<size_t>(availInShm), inFramesWanted);
-
-                    if (inToRead > 0) {
-                        size_t oldInputSamples = resampleInputStaging.size();
-                        resampleInputStaging.resize(oldInputSamples + inToRead * 2);
-                        size_t actualRead = sna::ipc::ShmRead(shmHeader, resampleInputStaging.data() + oldInputSamples, inToRead);
-                        resampleInputStaging.resize(oldInputSamples + actualRead * 2);
-                        if (hBufferNeeded) SetEvent(hBufferNeeded);
+                    if (read < missingFrames) {
+                        std::memset(targetPtr + (read * 2), 0, (missingFrames - read) * 2 * sizeof(float));
+                        if (GetTransportState() == sna::ipc::TransportPlaying) {
+                            underrunCount.fetch_add(1, std::memory_order_relaxed);
+                        }
                     }
-
-                    size_t inAvailFrames = resampleInputStaging.size() / 2;
-                    if (inAvailFrames == 0) break;
-
-                    // Produce output into temporary buffer
-                    size_t maxOut = static_cast<size_t>(std::ceil(static_cast<double>(inAvailFrames) * configuredDacRate / inRate)) + 64;
-                    if (tempResampleOut.size() < maxOut * 2) {
-                        tempResampleOut.resize(maxOut * 2);
-                    }
-
-                    size_t idone = 0;
-                    size_t odone = 0;
-                    soxr_error_t err = soxr_process(
-                        resampler,
-                        resampleInputStaging.data(), inAvailFrames, &idone,
-                        tempResampleOut.data(), maxOut, &odone
-                    );
-
-                    if (err) {
-                        LogError(std::string("soxr_process error: ") + soxr_strerror(err));
-                        break;
-                    }
-
-                    if (idone > 0) {
-                        resampleInputStaging.erase(resampleInputStaging.begin(), resampleInputStaging.begin() + idone * 2);
-                    }
-                    if (odone > 0) {
-                        resampleOutputStaging.insert(resampleOutputStaging.end(), tempResampleOut.data(), tempResampleOut.data() + odone * 2);
-                    }
-
-                    if (idone == 0 && odone == 0) {
-                        // SoXR needs more input to produce output
-                        if (availInShm == 0) break;
-                    }
-                }
-
-                // Transfer framesNeeded to dspProcessBuffer
-                size_t readyFrames = resampleOutputStaging.size() / 2;
-                if (readyFrames >= framesNeeded) {
-                    std::memcpy(dspProcessBuffer.data(), resampleOutputStaging.data(), framesNeeded * 2 * sizeof(float));
-                    resampleOutputStaging.erase(resampleOutputStaging.begin(), resampleOutputStaging.begin() + framesNeeded * 2);
+                    if (hBufferNeeded) SetEvent(hBufferNeeded);
                 } else {
-                    // Underrun
-                    if (readyFrames > 0) {
-                        std::memcpy(dspProcessBuffer.data(), resampleOutputStaging.data(), readyFrames * 2 * sizeof(float));
+                    // Need SoXR streaming resampling up to 1536 kHz
+                    if (!resampler || resamplerInRate != inRate || resamplerOutRate != configuredDacRate) {
+                        if (resampler) {
+                            soxr_delete(resampler);
+                            resampler = nullptr;
+                        }
+                        unsigned long recipe = SOXR_VHQ;
+                        if (soxrQuality == "High") recipe = SOXR_HQ;
+                        else if (soxrQuality == "Medium") recipe = SOXR_MQ;
+                        else if (soxrQuality == "Low") recipe = SOXR_LQ;
+
+                        soxr_quality_spec_t q_spec = soxr_quality_spec(recipe, 0);
+                        soxr_io_spec_t io_spec = soxr_io_spec(SOXR_FLOAT32_I, SOXR_FLOAT32_I);
+                        soxr_error_t err = nullptr;
+                        resampler = soxr_create(inRate, configuredDacRate, 2, &err, &io_spec, &q_spec, nullptr);
+                        if (!resampler || err) {
+                            LogError(std::string("soxr_create failed: ") + (err ? soxr_strerror(err) : "unknown error"));
+                            resampler = nullptr;
+                        }
+                        resamplerInRate = inRate;
+                        resamplerOutRate = configuredDacRate;
+                        resampleInputStaging.clear();
                         resampleOutputStaging.clear();
                     }
-                    std::memset(dspProcessBuffer.data() + (readyFrames * 2), 0, (framesNeeded - readyFrames) * 2 * sizeof(float));
-                    if (GetTransportState() == sna::ipc::TransportPlaying) {
-                        underrunCount.fetch_add(1, std::memory_order_relaxed);
+
+                    if (resampler) {
+                        // While we don't have enough resampled output frames for the DAC, fetch input and resample
+                        while (resampleOutputStaging.size() < missingFrames * 2 && 
+                               shmHeader && (GetTransportState() == sna::ipc::TransportPlaying || !resampleInputStaging.empty())) {
+                            
+                            uint64_t availInShm = (GetTransportState() == sna::ipc::TransportPlaying)
+                                ? sna::ipc::ShmFramesAvailableToRead(shmHeader) : 0;
+                            if (availInShm == 0 && resampleInputStaging.empty()) {
+                                break; // No more input available in ring buffer
+                            }
+
+                            size_t outFramesMissing = missingFrames - (resampleOutputStaging.size() / 2);
+                            size_t inFramesWanted = static_cast<size_t>(std::ceil(static_cast<double>(outFramesMissing) * inRate / configuredDacRate)) + 32;
+                            size_t inToRead = (std::min)(static_cast<size_t>(availInShm), inFramesWanted);
+
+                            if (inToRead > 0) {
+                                size_t oldInputSamples = resampleInputStaging.size();
+                                resampleInputStaging.resize(oldInputSamples + inToRead * 2);
+                                size_t actualRead = sna::ipc::ShmRead(shmHeader, resampleInputStaging.data() + oldInputSamples, inToRead);
+                                resampleInputStaging.resize(oldInputSamples + actualRead * 2);
+                                if (hBufferNeeded) SetEvent(hBufferNeeded);
+                            }
+
+                            size_t inAvailFrames = resampleInputStaging.size() / 2;
+                            if (inAvailFrames == 0) break;
+
+                            // Produce output into temporary buffer
+                            size_t maxOut = static_cast<size_t>(std::ceil(static_cast<double>(inAvailFrames) * configuredDacRate / inRate)) + 64;
+                            if (tempResampleOut.size() < maxOut * 2) {
+                                tempResampleOut.resize(maxOut * 2);
+                            }
+
+                            size_t idone = 0;
+                            size_t odone = 0;
+                            soxr_error_t err = soxr_process(
+                                resampler,
+                                resampleInputStaging.data(), inAvailFrames, &idone,
+                                tempResampleOut.data(), maxOut, &odone
+                            );
+
+                            if (err) {
+                                LogError(std::string("soxr_process error: ") + soxr_strerror(err));
+                                break;
+                            }
+
+                            if (idone > 0) {
+                                resampleInputStaging.erase(resampleInputStaging.begin(), resampleInputStaging.begin() + idone * 2);
+                            }
+                            if (odone > 0) {
+                                resampleOutputStaging.insert(resampleOutputStaging.end(), tempResampleOut.data(), tempResampleOut.data() + odone * 2);
+                            }
+
+                            if (idone == 0 && odone == 0) {
+                                // SoXR needs more input to produce output
+                                if (availInShm == 0) break;
+                            }
+                        }
+
+                        // Transfer missingFrames to targetPtr
+                        size_t readyFrames = resampleOutputStaging.size() / 2;
+                        if (readyFrames >= missingFrames) {
+                            std::memcpy(targetPtr, resampleOutputStaging.data(), missingFrames * 2 * sizeof(float));
+                            resampleOutputStaging.erase(resampleOutputStaging.begin(), resampleOutputStaging.begin() + missingFrames * 2);
+                        } else {
+                            // Underrun
+                            if (readyFrames > 0) {
+                                std::memcpy(targetPtr, resampleOutputStaging.data(), readyFrames * 2 * sizeof(float));
+                                resampleOutputStaging.clear();
+                            }
+                            std::memset(targetPtr + (readyFrames * 2), 0, (missingFrames - readyFrames) * 2 * sizeof(float));
+                            if (GetTransportState() == sna::ipc::TransportPlaying) {
+                                underrunCount.fetch_add(1, std::memory_order_relaxed);
+                            }
+                        }
+                        if (hBufferNeeded) SetEvent(hBufferNeeded);
+                    } else {
+                        std::memset(targetPtr, 0, missingFrames * 2 * sizeof(float));
                     }
                 }
-                if (hBufferNeeded) SetEvent(hBufferNeeded);
-            } else {
-                std::memset(dspProcessBuffer.data(), 0, framesNeeded * 2 * sizeof(float));
-            }
-        }
 
-        // 2. VST Chain Processing
-        if (vstChain) {
-            vstChain->Process(dspProcessBuffer.data(), framesNeeded, 2);
-        }
+                // 2. VST Chain Processing for newly fetched frames
+                if (vstChain) {
+                    vstChain->Process(targetPtr, static_cast<int>(missingFrames), 2);
+                }
 
-        // 2.5 Apply Headroom Attenuation
-        if (headroomMultiplier < 0.999f) {
-            for (size_t i = 0; i < framesNeeded * 2; ++i) {
-                dspProcessBuffer[i] *= headroomMultiplier;
+                // 2.5 Apply Headroom Attenuation for newly fetched frames
+                if (headroomMultiplier < 0.999f) {
+                    for (size_t i = 0; i < missingFrames * 2; ++i) {
+                        targetPtr[i] *= headroomMultiplier;
+                    }
+                }
             }
         }
 
@@ -962,6 +1046,7 @@ void RackAudioEngine::AudioThreadProc() {
         BYTE* pData = nullptr;
         HRESULT getBufHr = renderClient->GetBuffer(framesNeeded, &pData);
         if (SUCCEEDED(getBufHr) && pData) {
+            recentOutputFloats.assign(dspProcessBuffer.begin(), dspProcessBuffer.begin() + (framesNeeded * 2));
             if (targetFormat == FormatFloat32) {
                 float* dst = reinterpret_cast<float*>(pData);
                 std::memcpy(dst, dspProcessBuffer.data(), framesNeeded * 2 * sizeof(float));
@@ -1018,5 +1103,6 @@ void RackAudioEngine::AudioThreadProc() {
         AvRevertMmThreadCharacteristics(mmcssHandle);
         mmcssHandle = nullptr;
     }
+
     CoUninitialize();
 }

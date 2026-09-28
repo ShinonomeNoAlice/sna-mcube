@@ -51,6 +51,7 @@ struct SnaAudioHeader {
 
     std::atomic<uint32_t> clientPid;         // PID of musikcube process
     std::atomic<uint64_t> clientHeartbeatMs; // Timestamp of last client activity
+    std::atomic<uint32_t> dacReady;          // 1 when WASAPI DAC is initialised and streaming; 0 during pause re-init
 };
 #pragma pack(pop)
 
