@@ -14,6 +14,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "pdcurses", "3rdparty\pdcurs
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "sna_vst_rack", "tools\sna_vst_rack\sna_vst_rack.vcxproj", "{D1F498A3-3E41-477C-B831-2745A170F6B9}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "sna-globalhotkeys", "plugins\sna-globalhotkeys\sna-globalhotkeys.vcxproj", "{B4A23284-E143-4C4B-A630-9D72E14620F1}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Win32 = Debug|Win32
@@ -70,6 +72,14 @@ Global
 		{D1F498A3-3E41-477C-B831-2745A170F6B9}.Release|Win32.Build.0 = Release|x64
 		{D1F498A3-3E41-477C-B831-2745A170F6B9}.Release|x64.ActiveCfg = Release|x64
 		{D1F498A3-3E41-477C-B831-2745A170F6B9}.Release|x64.Build.0 = Release|x64
+		{B4A23284-E143-4C4B-A630-9D72E14620F1}.Debug|Win32.ActiveCfg = Debug|x64
+		{B4A23284-E143-4C4B-A630-9D72E14620F1}.Debug|Win32.Build.0 = Debug|x64
+		{B4A23284-E143-4C4B-A630-9D72E14620F1}.Debug|x64.ActiveCfg = Debug|x64
+		{B4A23284-E143-4C4B-A630-9D72E14620F1}.Debug|x64.Build.0 = Debug|x64
+		{B4A23284-E143-4C4B-A630-9D72E14620F1}.Release|Win32.ActiveCfg = Release|x64
+		{B4A23284-E143-4C4B-A630-9D72E14620F1}.Release|Win32.Build.0 = Release|x64
+		{B4A23284-E143-4C4B-A630-9D72E14620F1}.Release|x64.ActiveCfg = Release|x64
+		{B4A23284-E143-4C4B-A630-9D72E14620F1}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

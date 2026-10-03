@@ -14,3 +14,7 @@ Release/
 *.suo
 *.userosscache
 *.sln.docstates
+
+# Scratch
+scratch/
+

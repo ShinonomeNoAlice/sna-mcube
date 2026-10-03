@@ -15,8 +15,12 @@ public:
     int SdkVersion() override { return musik::core::sdk::SdkVersion; }
 };
 
-BOOL APIENTRY DllMain(HMODULE /*hModule*/, DWORD ul_reason_for_call, LPVOID /*lpReserved*/) {
-    if (ul_reason_for_call == DLL_PROCESS_DETACH) {
+static HMODULE g_hModule = nullptr;
+
+BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID /*lpReserved*/) {
+    if (ul_reason_for_call == DLL_PROCESS_ATTACH) {
+        g_hModule = hModule;
+    } else if (ul_reason_for_call == DLL_PROCESS_DETACH) {
         HANDLE hMap = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, sna::ipc::SHM_MAP_NAME);
         if (hMap) {
             void* view = MapViewOfFile(hMap, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(sna::ipc::SnaAudioHeader));

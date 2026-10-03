@@ -22,7 +22,8 @@ static constexpr uint32_t SHM_CHANNELS = 2; // Stereo interleaved float32
 enum TransportState : uint32_t {
     TransportStopped = 0,
     TransportPlaying = 1,
-    TransportPaused = 2
+    TransportPaused = 2,
+    TransportPausedReleaseLock = 3
 };
 
 #pragma pack(push, 8)

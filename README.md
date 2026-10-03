@@ -42,7 +42,24 @@ The compiled output will be generated under the `build/` directory:
 - SoX Resampler Shared Library: `build\bin\x64\Release\soxr.dll`
 - WASAPI Exclusive Mode Tester: `build\bin\x64\Release\tools\wasapi_em_tester.exe`
 
-Then copy/symlink `wasapiexclusiveout.dll` and `soxr.dll` into your `musikcube`'s `plugins/` folder.
+Then copy/symlink `wasapiexclusiveout.dll` and `soxr.dll` (or `snavstrackout.dll` and `sna_vst_rack.exe`) into your `musikcube`'s `plugins/` folder.
+
+## Media Keys & Global Hotkeys
+
+`sna-mcube` includes **`sna-globalhotkeys.dll`** (`build\bin\x64\Release\plugins\sna-globalhotkeys.dll`).
+
+> [!NOTE]
+> **Disable stock `win32globalhotkeys.dll`**: Upstream's `win32globalhotkeys.dll` intercepts regular media keys without swallowing them, causing both `musikcube` and background media (e.g. YouTube in browser, Spotify) to react simultaneously when hitting Play/Pause.
+> Keep stock `win32globalhotkeys.dll` disabled (`"win32globalhotkeys.dll": false` in `%APPDATA%\musikcube\plugins.json`) and use `sna-globalhotkeys.dll` (`"sna-globalhotkeys.dll": true`). This routes media keys cleanly across all output devices (SNA VST Rack, stock WASAPI Shared Mode, DirectSound, etc.):
+
+- **Plain Media Keys** (`Play/Pause`, `Stop`, `Next`, `Prev`): Left completely away from `musikcube` and passed directly to Windows/active SMTC apps (e.g. YouTube, Spotify). `musikcube` will not react to them.
+- **`Shift` + Media Keys**: Intercepted and swallowed from Windows to control `musikcube`:
+  - `Shift + Play/Pause`: Toggle play/pause (snappy, keeping WASAPI exclusive mode lock when on SNA VST Rack).
+  - `Shift + Stop`:
+    - **1st press**: Pauses playback and releases the WASAPI Exclusive Mode lock (so browser / other apps can use the DAC), preserving current playback position and playlist cursor.
+    - **2nd consecutive press**: Full stop/reset (resets position to `0:00` and resets the queue).
+  - `Shift + Next` / `Shift + Prev`: Next / previous track.
+- Inside `musikcube`, the standard focused `playback_stop` shortcut (defaults to <kbd>Ctrl</kbd>+<kbd>X</kbd> in `hotkeys.json`) also performs the two-step Stop.
 
 ## Stuffs to do still
 

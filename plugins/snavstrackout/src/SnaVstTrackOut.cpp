@@ -162,7 +162,9 @@ void SnaVstTrackOut::Pause() {
     if (this->header) {
         this->header->clientHeartbeatMs.store(GetTickCount64(), std::memory_order_release);
         this->header->clientConnected.store(1, std::memory_order_release);
-        this->header->transportState.store(sna::ipc::TransportPaused, std::memory_order_release);
+        if (this->header->transportState.load(std::memory_order_acquire) != sna::ipc::TransportPausedReleaseLock) {
+            this->header->transportState.store(sna::ipc::TransportPaused, std::memory_order_release);
+        }
     }
     if (this->hAudioReady) {
         SetEvent(this->hAudioReady);

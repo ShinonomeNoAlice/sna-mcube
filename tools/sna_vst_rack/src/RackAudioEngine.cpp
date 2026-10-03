@@ -689,6 +689,7 @@ void RackAudioEngine::AudioThreadProc() {
 
     bool wasapiStopped = true;
     bool wasapiPaused = false;
+    bool wasapiLockReleased = false;
     lastSeenFlushGen = shmHeader ? shmHeader->flushGeneration.load(std::memory_order_relaxed) : 0;
 
     // Ensure audio client starts in stopped state if it was primed with silence in InitWasapiDac
@@ -706,6 +707,7 @@ void RackAudioEngine::AudioThreadProc() {
                 if (!wasapiStopped) {
                     wasapiStopped = true;
                     wasapiPaused = false;
+                    wasapiLockReleased = false;
                     if (audioClient) {
                         audioClient->Stop();
                         audioClient->Reset();
@@ -720,9 +722,64 @@ void RackAudioEngine::AudioThreadProc() {
                 continue;
             }
 
+            if (ts == sna::ipc::TransportPausedReleaseLock) {
+                if (!wasapiLockReleased) {
+                    wasapiLockReleased = true;
+                    wasapiPaused = false;
+                    wasapiStopped = false;
+                    if (audioClient) {
+                        UINT32 padding = 0;
+                        if (SUCCEEDED(audioClient->GetCurrentPadding(&padding)) && padding > 0 && outputBufferFrames > 0) {
+                            UINT32 unplayedFrames = padding;
+                            if (!recentOutputFloats.empty()) {
+                                size_t availableFrames = recentOutputFloats.size() / 2;
+                                if (unplayedFrames > availableFrames) {
+                                    unplayedFrames = static_cast<UINT32>(availableFrames);
+                                }
+                                if (unplayedFrames > 0) {
+                                    pausedUnplayedStaging.clear();
+                                    pausedUnplayedStaging.insert(
+                                        pausedUnplayedStaging.end(),
+                                        recentOutputFloats.end() - (unplayedFrames * 2),
+                                        recentOutputFloats.end()
+                                    );
+                                    LogInfo("Preserved " + std::to_string(unplayedFrames) + " unplayed frames on release-lock stop");
+                                }
+                            }
+                        }
+                        audioClient->Stop();
+                        audioClient->Reset();
+                        audioClient->Release();
+                        audioClient = nullptr;
+                    }
+                    if (renderClient) {
+                        renderClient->Release();
+                        renderClient = nullptr;
+                    }
+                    if (hAudioEvent) {
+                        CloseHandle(hAudioEvent);
+                        hAudioEvent = nullptr;
+                    }
+                    outputBufferFrames = 0;
+                    recentOutputFloats.clear();
+                    if (shmHeader) {
+                        shmHeader->dacReady.store(0, std::memory_order_release);
+                        shmHeader->dacLatencyFrames = 0;
+                    }
+                    LogInfo("Released WASAPI exclusive lock on Stop (1st stop)");
+                }
+                if (hAudioReady) {
+                    WaitForSingleObject(hAudioReady, 20);
+                } else {
+                    Sleep(20);
+                }
+                continue;
+            }
+
             if (ts == sna::ipc::TransportPaused) {
                 if (!wasapiPaused) {
                     wasapiPaused = true;
+                    wasapiLockReleased = false;
                     if (audioClient) {
                         audioClient->Stop();
                         LogInfo("Paused WASAPI exclusive stream");
@@ -737,7 +794,57 @@ void RackAudioEngine::AudioThreadProc() {
             }
 
             // ts == TransportPlaying:
-            if (wasapiStopped) {
+            if (wasapiLockReleased) {
+                // Re-acquire WASAPI exclusive mode after release-lock stop
+                bool resumeOk = false;
+                if (device) {
+                    const auto& candidates = !cachedDurationCandidates.empty()
+                        ? cachedDurationCandidates
+                        : (cachedBufferDuration > 0 ? std::vector<REFERENCE_TIME>{ cachedBufferDuration } : std::vector<REFERENCE_TIME>{ static_cast<REFERENCE_TIME>(configuredBufferMs * REFTIMES_PER_MILLISEC) });
+
+                    for (REFERENCE_TIME dur : candidates) {
+                        hAudioEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+                        HRESULT hr = InitializeAudioClientWithAlignment(device, audioClient, configuredDacRate, dur, waveFormat);
+                        if (SUCCEEDED(hr) && audioClient) {
+                            bool ok = SUCCEEDED(audioClient->SetEventHandle(hAudioEvent));
+                            ok = ok && SUCCEEDED(audioClient->GetService(__uuidof(IAudioRenderClient), (void**)&renderClient));
+                            if (ok) {
+                                audioClient->GetBufferSize(&outputBufferFrames);
+                                if (configuredSettlingMs > 0) {
+                                    settlingFramesRemaining.store((configuredSettlingMs * configuredDacRate) / 1000, std::memory_order_release);
+                                }
+                                RenderNextBlock(outputBufferFrames);
+                                audioClient->Start();
+                                if (shmHeader) {
+                                    shmHeader->dacLatencyFrames = outputBufferFrames;
+                                    shmHeader->dacReady.store(1, std::memory_order_release);
+                                }
+                                if (hBufferNeeded) {
+                                    SetEvent(hBufferNeeded);
+                                }
+                                resumeOk = true;
+                                LogInfo("Re-acquired WASAPI exclusive lock on Resume");
+                                break;
+                            }
+                        }
+                        if (audioClient) { audioClient->Release(); audioClient = nullptr; }
+                        if (hAudioEvent) { CloseHandle(hAudioEvent); hAudioEvent = nullptr; }
+                        renderClient = nullptr;
+                    }
+                }
+                if (resumeOk) {
+                    wasapiLockReleased = false;
+                    wasapiPaused = false;
+                    wasapiStopped = false;
+                } else {
+                    if (hAudioReady) {
+                        WaitForSingleObject(hAudioReady, 20);
+                    } else {
+                        Sleep(20);
+                    }
+                    continue;
+                }
+            } else if (wasapiStopped) {
                 // Starting fresh from stop: render initial audio buffer (Buffer 0) and start DAC
                 RenderNextBlock(outputBufferFrames);
                 if (audioClient) {
@@ -750,6 +857,7 @@ void RackAudioEngine::AudioThreadProc() {
                 }
                 wasapiStopped = false;
                 wasapiPaused = false;
+                wasapiLockReleased = false;
             } else if (wasapiPaused) {
                 // Resumed from pause: restart the audio client directly so
                 // playback continues immediately from the exact paused position with
@@ -763,6 +871,7 @@ void RackAudioEngine::AudioThreadProc() {
                     }
                 }
                 wasapiPaused = false;
+                wasapiLockReleased = false;
             }
         }
         // ─────────────────────────────────────────────────────────────────────
