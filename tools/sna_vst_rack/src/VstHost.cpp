@@ -543,6 +543,8 @@ void VstPlugin::SetSampleRateAndBlockSize(double sampleRate, int blockSize) {
 }
 
 void VstPlugin::Reset() {
+    totalSamplesProcessed = 0;
+    streamStartSystemTime = 0;
     if (processor) {
         processor->setProcessing(false);
         processor->setProcessing(true);
@@ -672,17 +674,46 @@ void VstPlugin::Process(float** inputs, float** outputs, int numSamples, int num
 
     ProcessContext context;
     memset(&context, 0, sizeof(ProcessContext));
-    context.state = ProcessContext::kPlaying;
     context.sampleRate = this->currentSampleRate;
     context.projectTimeSamples = totalSamplesProcessed;
     context.continousTimeSamples = totalSamplesProcessed;
 
+    auto now = std::chrono::steady_clock::now();
+    int64_t osTimeNs = (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
+
     if (streamStartSystemTime == 0) {
-        streamStartSystemTime = std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count();
+        streamStartSystemTime = osTimeNs;
     }
-    double elapsedNs = (double)totalSamplesProcessed / this->currentSampleRate * 1000000000.0;
-    context.systemTime = streamStartSystemTime + (int64_t)elapsedNs;
+
+    double sRate = (this->currentSampleRate > 0) ? this->currentSampleRate : 44100.0;
+    int64_t idealSystemTimeNs = streamStartSystemTime + 
+        (int64_t)((double)totalSamplesProcessed * 1000000000.0 / sRate);
+
+    // Asymmetric drift guard:
+    // Allow idealSystemTimeNs to lead OS time naturally by up to 2000ms (hardware pre-buffering),
+    // but resync if it falls behind by more than 200ms (actual audio starvation / pause / seek).
+    // Using 200ms prevents false-positive clock jumps on large (30ms-50ms) hardware buffers.
+    if (osTimeNs - idealSystemTimeNs > 200000000LL || idealSystemTimeNs - osTimeNs > 2000000000LL) {
+        streamStartSystemTime = osTimeNs - (int64_t)((double)totalSamplesProcessed * 1000000000.0 / sRate);
+        idealSystemTimeNs = osTimeNs;
+    }
+
+    context.systemTime = idealSystemTimeNs;
+    context.tempo = 120.0;
+    context.timeSigNumerator = 4;
+    context.timeSigDenominator = 4;
+    context.projectTimeMusic = (sRate > 0)
+        ? ((double)totalSamplesProcessed / sRate * (context.tempo / 60.0))
+        : 0.0;
+    context.barPositionMusic = std::floor(context.projectTimeMusic / 4.0) * 4.0;
+    context.state = ProcessContext::kPlaying |
+                    ProcessContext::kSystemTimeValid |
+                    ProcessContext::kContTimeValid |
+                    ProcessContext::kTempoValid |
+                    ProcessContext::kTimeSigValid |
+                    ProcessContext::kProjectTimeMusicValid |
+                    ProcessContext::kBarPositionValid;
+
     totalSamplesProcessed += numSamples;
 
     ProcessData data;

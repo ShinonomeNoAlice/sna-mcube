@@ -54,6 +54,7 @@ struct SnaAudioHeader {
     std::atomic<uint64_t> clientHeartbeatMs; // Timestamp of last client activity
     std::atomic<uint32_t> dacReady;          // 1 when WASAPI DAC is initialised and streaming; 0 during pause re-init
     std::atomic<uint32_t> flushGeneration;   // Incremented on Stop/Seek to signal buffer flush to rack
+    std::atomic<float> clientVolume;         // Volume multiplier (0.0 to 1.0) from musikcube
 };
 #pragma pack(pop)
 

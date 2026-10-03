@@ -69,6 +69,7 @@ bool RackAudioEngine::InitSharedMemory() {
         shmHeader->writeCursor.store(0, std::memory_order_relaxed);
         shmHeader->readCursor.store(0, std::memory_order_relaxed);
         shmHeader->flushGeneration.store(0, std::memory_order_relaxed);
+        shmHeader->clientVolume.store(1.0f, std::memory_order_relaxed);
     } else if (!IsConnectedToMusikcube()) {
         shmHeader->clientConnected.store(0, std::memory_order_relaxed);
         shmHeader->clientPid.store(0, std::memory_order_relaxed);
@@ -76,6 +77,7 @@ bool RackAudioEngine::InitSharedMemory() {
         shmHeader->writeCursor.store(0, std::memory_order_relaxed);
         shmHeader->readCursor.store(0, std::memory_order_relaxed);
         shmHeader->flushGeneration.store(0, std::memory_order_relaxed);
+        shmHeader->clientVolume.store(1.0f, std::memory_order_relaxed);
     }
 
     shmHeader->rackRunning.store(1, std::memory_order_release);
@@ -415,7 +417,9 @@ bool RackAudioEngine::InitWasapiDac() {
     }
 
     if (vstChain) {
-        vstChain->SetSampleRateAndBlockSize(configuredDacRate, 1024);
+        int bs = PresetManager::Instance().GetSessionState().vstBlockSize;
+        if (bs <= 0) bs = 1024;
+        vstChain->SetSampleRateAndBlockSize(configuredDacRate, bs);
     }
 
     return true;
@@ -945,6 +949,9 @@ bool RackAudioEngine::RenderNextBlock(UINT32 framesNeeded) {
         if (resampler) {
             soxr_clear(resampler);
         }
+        if (vstChain) {
+            vstChain->Reset();
+        }
         if (audioClient && flushRequested) {
             audioClient->Stop();
             audioClient->Reset();
@@ -1092,7 +1099,9 @@ bool RackAudioEngine::RenderNextBlock(UINT32 framesNeeded) {
 
             // 2. VST Chain Processing for newly fetched frames
             if (vstChain) {
-                vstChain->Process(targetPtr, static_cast<int>(missingFrames), 2);
+                int bs = PresetManager::Instance().GetSessionState().vstBlockSize;
+                if (bs <= 0) bs = 1024;
+                vstChain->Process(targetPtr, static_cast<int>(missingFrames), 2, bs);
             }
 
             // 2.5 Apply Headroom Attenuation for newly fetched frames
@@ -1149,31 +1158,51 @@ bool RackAudioEngine::RenderNextBlock(UINT32 framesNeeded) {
     }
 
     // 4. Format Conversion and Output to WASAPI
+    float clientVol = shmHeader ? shmHeader->clientVolume.load(std::memory_order_relaxed) : 1.0f;
+    if (clientVol < 0.0f) clientVol = 0.0f;
+    if (clientVol > 1.0f) clientVol = 1.0f;
+
     BYTE* pData = nullptr;
     HRESULT getBufHr = renderClient->GetBuffer(framesNeeded, &pData);
     if (SUCCEEDED(getBufHr) && pData) {
         recentOutputFloats.assign(dspProcessBuffer.begin(), dspProcessBuffer.begin() + (framesNeeded * 2));
-        if (targetFormat == FormatFloat32) {
+        if (clientVol < 0.999f) {
+            for (float& f : recentOutputFloats) {
+                f *= clientVol;
+            }
+        }
+
+        if (clientVol <= 0.0001f) {
+            // Instant mute: clear buffer immediately (<10ms)
+            size_t bytes = framesNeeded * waveFormat.Format.nBlockAlign;
+            std::memset(pData, 0, bytes);
+        } else if (targetFormat == FormatFloat32) {
             float* dst = reinterpret_cast<float*>(pData);
-            std::memcpy(dst, dspProcessBuffer.data(), framesNeeded * 2 * sizeof(float));
+            if (clientVol >= 0.999f) {
+                std::memcpy(dst, dspProcessBuffer.data(), framesNeeded * 2 * sizeof(float));
+            } else {
+                for (size_t i = 0; i < totalSamples; ++i) {
+                    dst[i] = dspProcessBuffer[i] * clientVol;
+                }
+            }
         } else if (targetFormat == FormatPCM32) {
             int32_t* dst = reinterpret_cast<int32_t*>(pData);
             for (size_t i = 0; i < totalSamples; ++i) {
-                double s = dspProcessBuffer[i];
+                double s = dspProcessBuffer[i] * clientVol;
                 if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
                 dst[i] = static_cast<int32_t>(s * 2147483647.0);
             }
         } else if (targetFormat == FormatPCM24In32) {
             int32_t* dst = reinterpret_cast<int32_t*>(pData);
             for (size_t i = 0; i < totalSamples; ++i) {
-                double s = dspProcessBuffer[i];
+                double s = dspProcessBuffer[i] * clientVol;
                 if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
                 dst[i] = (static_cast<int32_t>(s * 8388607.0)) << 8;
             }
         } else if (targetFormat == FormatPCM24Packed) {
             uint8_t* dst = pData;
             for (size_t i = 0; i < totalSamples; ++i) {
-                double s = dspProcessBuffer[i];
+                double s = dspProcessBuffer[i] * clientVol;
                 if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
                 int32_t val = static_cast<int32_t>(s * 8388607.0);
                 dst[3 * i] = val & 0xFF;
@@ -1183,7 +1212,7 @@ bool RackAudioEngine::RenderNextBlock(UINT32 framesNeeded) {
         } else if (targetFormat == FormatPCM16) {
             int16_t* dst = reinterpret_cast<int16_t*>(pData);
             for (size_t i = 0; i < totalSamples; ++i) {
-                double s = dspProcessBuffer[i];
+                double s = dspProcessBuffer[i] * clientVol;
                 if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
                 dst[i] = static_cast<int16_t>(s * 32767.0);
             }

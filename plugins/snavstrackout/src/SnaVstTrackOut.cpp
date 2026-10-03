@@ -122,6 +122,7 @@ bool SnaVstTrackOut::EnsureShmConnected() {
     this->header->clientPid.store(GetCurrentProcessId(), std::memory_order_release);
     this->header->clientHeartbeatMs.store(GetTickCount64(), std::memory_order_release);
     this->header->clientConnected.store(1, std::memory_order_release);
+    this->header->clientVolume.store(static_cast<float>(this->volume), std::memory_order_release);
 
     if (!this->hAudioReady) {
         this->hAudioReady = CreateEventW(nullptr, FALSE, FALSE, sna::ipc::SHM_EVENT_AUDIO_READY);
@@ -187,6 +188,9 @@ void SnaVstTrackOut::Resume() {
 
 void SnaVstTrackOut::SetVolume(double volume) {
     this->volume = (std::max)(0.0, (std::min)(1.0, volume));
+    if (this->header) {
+        this->header->clientVolume.store(static_cast<float>(this->volume), std::memory_order_release);
+    }
 }
 
 double SnaVstTrackOut::GetVolume() {
@@ -311,19 +315,24 @@ OutputState SnaVstTrackOut::Play(IBuffer *buffer, IBufferProvider *provider) {
         stereoSrc = this->stagingStereo.data();
     }
 
-    // Apply volume if not 1.0
-    if (std::abs(this->volume - 1.0) > 0.001) {
-        if (stereoSrc != this->stagingStereo.data()) {
-            if (this->stagingStereo.size() < frames * 2) {
-                this->stagingStereo.resize(frames * 2);
+    // Apply volume if not 1.0 (only when rack is NOT running).
+    // When rack IS running, volume is passed via header->clientVolume so it takes
+    // effect immediately at the WASAPI DAC boundary (<20ms) instead of waiting
+    // for all pre-buffered audio to drain.
+    if (!this->header->rackRunning.load(std::memory_order_acquire)) {
+        if (std::abs(this->volume - 1.0) > 0.001) {
+            if (stereoSrc != this->stagingStereo.data()) {
+                if (this->stagingStereo.size() < frames * 2) {
+                    this->stagingStereo.resize(frames * 2);
+                }
+                std::memcpy(this->stagingStereo.data(), stereoSrc, frames * 2 * sizeof(float));
+                stereoSrc = this->stagingStereo.data();
             }
-            std::memcpy(this->stagingStereo.data(), stereoSrc, frames * 2 * sizeof(float));
-            stereoSrc = this->stagingStereo.data();
-        }
-        float vol = static_cast<float>(this->volume);
-        float* modifiable = this->stagingStereo.data();
-        for (size_t i = 0; i < frames * 2; ++i) {
-            modifiable[i] *= vol;
+            float vol = static_cast<float>(this->volume);
+            float* modifiable = this->stagingStereo.data();
+            for (size_t i = 0; i < frames * 2; ++i) {
+                modifiable[i] *= vol;
+            }
         }
     }
 
@@ -333,15 +342,25 @@ OutputState SnaVstTrackOut::Play(IBuffer *buffer, IBufferProvider *provider) {
     this->header->clientPid.store(GetCurrentProcessId(), std::memory_order_release);
     this->header->clientHeartbeatMs.store(GetTickCount64(), std::memory_order_release);
     this->header->clientConnected.store(1, std::memory_order_release);
+    this->header->clientVolume.store(static_cast<float>(this->volume), std::memory_order_release);
     if (!this->isPaused) {
         this->header->transportState.store(sna::ipc::TransportPlaying, std::memory_order_release);
     }
     this->isPlaying = true;
 
-    // Check available space and wait on BufferNeeded event
+    // Watermark throttling: limit queued audio in shared memory to ~200ms
+    // so our internal buffer remains nimble and responsive (<250ms latency)
+    // rather than unbounded buffering up to 262,144 frames (~5.9 seconds).
+    uint32_t sRate = buffer->SampleRate() ? buffer->SampleRate() : 44100;
+    uint64_t maxQueuedFrames = static_cast<uint64_t>(sRate * 200 / 1000); // 200ms watermark
+    if (maxQueuedFrames < frames * 2) maxQueuedFrames = frames * 2;
+
     uint64_t available = sna::ipc::ShmFramesAvailableToWrite(this->header);
+    uint64_t currentlyQueued = sna::ipc::ShmFramesAvailableToRead(this->header);
+
     auto startWait = std::chrono::steady_clock::now();
-    while (available < frames && this->isPlaying && !this->isPaused) {
+    while ((available < frames || currentlyQueued + frames > maxQueuedFrames) && 
+           this->isPlaying && !this->isPaused) {
         if (!this->header->rackRunning.load(std::memory_order_acquire)) {
             break;
         }
@@ -351,6 +370,7 @@ OutputState SnaVstTrackOut::Play(IBuffer *buffer, IBufferProvider *provider) {
             Sleep(5);
         }
         available = sna::ipc::ShmFramesAvailableToWrite(this->header);
+        currentlyQueued = sna::ipc::ShmFramesAvailableToRead(this->header);
         auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - startWait).count();
         if (elapsed > 100) {
@@ -362,10 +382,9 @@ OutputState SnaVstTrackOut::Play(IBuffer *buffer, IBufferProvider *provider) {
         return OutputState::InvalidState;
     }
 
-    if (available < frames) {
+    if (available < frames || currentlyQueued + frames > maxQueuedFrames) {
         // Return positive milliseconds to sleep so Player.cpp sleeps briefly instead of 1-second fallback
-        uint32_t sRate = buffer->SampleRate() ? buffer->SampleRate() : 44100;
-        int sleepMs = (std::max)(1, static_cast<int>((frames - available) * 1000 / sRate));
+        int sleepMs = (std::max)(1, static_cast<int>(frames * 1000 / sRate));
         return static_cast<OutputState>(sleepMs);
     }
 
