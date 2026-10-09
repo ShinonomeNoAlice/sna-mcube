@@ -449,6 +449,17 @@ bool RackAudioEngine::InitWasapiDac() {
         vstChain->SetSampleRateAndBlockSize(configuredDacRate, bs);
     }
 
+    LogInfo("InitWasapiDac: Successfully opened DAC '" + dacDeviceName + "' (" + activeDeviceId + ") at " + 
+            std::to_string(configuredDacRate) + " Hz, " + GetDacFormatName() + 
+            ", buffer " + std::to_string(outputBufferFrames) + " frames (" + 
+            std::to_string(configuredBufferMs) + " ms)");
+
+    if (!activeDeviceId.empty() && selectedDeviceId != activeDeviceId) {
+        selectedDeviceId = activeDeviceId;
+        PresetManager::Instance().GetSessionState().dacDeviceId = activeDeviceId;
+        PresetManager::Instance().SaveSessionState();
+    }
+
     return true;
 }
 
@@ -935,7 +946,15 @@ void RackAudioEngine::AudioThreadProc() {
         if (framesNeeded == 0) continue;
 
         if (!RenderNextBlock(framesNeeded)) {
-            Sleep(10);
+            LogWarning("AudioThreadProc: RenderNextBlock failed, attempting DAC stream recovery...");
+            CloseWasapiDac();
+            Sleep(150);
+            if (InitWasapiDac()) {
+                LogInfo("AudioThreadProc: DAC stream recovered successfully");
+                wasapiStopped = true;
+            } else {
+                Sleep(500);
+            }
         }
     }
 
@@ -980,11 +999,6 @@ bool RackAudioEngine::RenderNextBlock(UINT32 framesNeeded) {
         }
         if (vstChain) {
             vstChain->Reset();
-        }
-        if (audioClient && flushRequested) {
-            audioClient->Stop();
-            audioClient->Reset();
-            audioClient->Start();
         }
     }
 
@@ -1058,8 +1072,8 @@ bool RackAudioEngine::RenderNextBlock(UINT32 framesNeeded) {
                         }
 
                         size_t outFramesMissing = missingFrames - (resampleOutputStaging.size() / 2);
-                        size_t inFramesWanted = static_cast<size_t>(std::ceil(static_cast<double>(outFramesMissing) * inRate / configuredDacRate)) + 32;
-                        size_t inToRead = (std::min)(static_cast<size_t>(availInShm), inFramesWanted);
+                        size_t inFramesWanted = static_cast<size_t>(std::ceil(static_cast<double>(outFramesMissing) * inRate / configuredDacRate)) + 256;
+                        size_t inToRead = (std::min)(static_cast<size_t>(availInShm), (std::max)(inFramesWanted, (size_t)1024));
 
                         if (inToRead > 0) {
                             size_t oldInputSamples = resampleInputStaging.size();

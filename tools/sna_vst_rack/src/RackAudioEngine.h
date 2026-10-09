@@ -45,7 +45,7 @@ public:
 
     std::vector<DacDeviceInfo> GetAvailableOutputDevices();
     void SetDacDeviceId(const std::string& id);
-    std::string GetCurrentDeviceId() const { return !selectedDeviceId.empty() ? selectedDeviceId : activeDeviceId; }
+    std::string GetCurrentDeviceId() const { return !activeDeviceId.empty() ? activeDeviceId : selectedDeviceId; }
 
     std::string GetDacDeviceName() const { return dacDeviceName; }
     uint32_t GetDacSampleRate() const { return configuredDacRate; }
