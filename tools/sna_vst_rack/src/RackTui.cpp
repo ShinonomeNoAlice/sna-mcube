@@ -200,7 +200,15 @@ void RackTui::ProcessInput(int ch) {
                 // Output Device
                 if (ch == 10 || ch == 13 || ch == ' ') {
                     currentModal = ModalType::DevicePicker;
+                    auto devices = RackAudioEngine::Instance().GetAvailableOutputDevices();
+                    std::string curId = RackAudioEngine::Instance().GetCurrentDeviceId();
                     modalSelectedIndex = 0;
+                    for (size_t i = 0; i < devices.size(); ++i) {
+                        if (devices[i].id == curId) {
+                            modalSelectedIndex = static_cast<int>(i);
+                            break;
+                        }
+                    }
                 }
             } else if (modalSelectedIndex == 1) {
                 // Oversampling Mode

@@ -45,7 +45,7 @@ public:
 
     std::vector<DacDeviceInfo> GetAvailableOutputDevices();
     void SetDacDeviceId(const std::string& id);
-    std::string GetCurrentDeviceId() const { return selectedDeviceId; }
+    std::string GetCurrentDeviceId() const { return !selectedDeviceId.empty() ? selectedDeviceId : activeDeviceId; }
 
     std::string GetDacDeviceName() const { return dacDeviceName; }
     uint32_t GetDacSampleRate() const { return configuredDacRate; }
@@ -109,6 +109,7 @@ private:
     HANDLE mmcssHandle = nullptr;
 
     std::string selectedDeviceId;
+    std::string activeDeviceId;
     std::string dacDeviceName = "Default Output Device";
     std::string oversamplingMode = "Max (Integer Scaling)";
 

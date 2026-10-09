@@ -221,13 +221,32 @@ bool RackAudioEngine::InitWasapiDac() {
     if (!selectedDeviceId.empty()) {
         std::wstring wId = utf8ToUtf16(selectedDeviceId);
         hr = enumerator->GetDevice(wId.c_str(), &device);
+        if (SUCCEEDED(hr) && device) {
+            DWORD devState = 0;
+            if (FAILED(device->GetState(&devState)) || devState != DEVICE_STATE_ACTIVE) {
+                LogWarning("Selected audio device is not active/connected (state: " + std::to_string(devState) + "), falling back to default device");
+                device->Release();
+                device = nullptr;
+            }
+        }
     }
     if (!device) {
         hr = enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, &device);
     }
     if (FAILED(hr) || !device) {
         dacDeviceName = "No Audio Device Available";
+        activeDeviceId.clear();
         return false;
+    }
+
+    LPWSTR pActiveId = nullptr;
+    if (SUCCEEDED(device->GetId(&pActiveId)) && pActiveId) {
+        int sz = WideCharToMultiByte(CP_UTF8, 0, pActiveId, -1, nullptr, 0, nullptr, nullptr);
+        if (sz > 0) {
+            activeDeviceId.resize(sz - 1);
+            WideCharToMultiByte(CP_UTF8, 0, pActiveId, -1, &activeDeviceId[0], sz, nullptr, nullptr);
+        }
+        CoTaskMemFree(pActiveId);
     }
 
     IPropertyStore* propStore = nullptr;
@@ -320,6 +339,7 @@ bool RackAudioEngine::InitWasapiDac() {
     TargetFormatType chosenFmt = FormatFloat32;
     WAVEFORMATEXTENSIBLE chosenWf{};
     bool formatFound = false;
+    bool deviceInUseDetected = false;
 
     for (DWORD rate : ratesToTry) {
         for (TargetFormatType fmt : formatsToTry) {
@@ -327,6 +347,9 @@ bool RackAudioEngine::InitWasapiDac() {
             if (!CreateWaveFormatExtensible(rate, fmt, &wf)) continue;
 
             hr = probeClient->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, (WAVEFORMATEX*)&wf, nullptr);
+            if (hr == AUDCLNT_E_DEVICE_IN_USE) {
+                deviceInUseDetected = true;
+            }
             if (SUCCEEDED(hr)) {
                 for (REFERENCE_TIME dur : durationCandidates) {
                     IAudioClient* testClient = nullptr;
@@ -353,7 +376,11 @@ bool RackAudioEngine::InitWasapiDac() {
     probeClient = nullptr;
 
     if (!formatFound || !audioClient) {
-        LogError("Failed to negotiate exclusive mode format with DAC: " + dacDeviceName);
+        if (deviceInUseDetected) {
+            LogError("DAC device is in use by another application in Exclusive Mode (AUDCLNT_E_DEVICE_IN_USE): " + dacDeviceName);
+        } else {
+            LogError("Failed to negotiate exclusive mode format with DAC: " + dacDeviceName);
+        }
         dacDeviceName = "No Audio Device Available";
         return false;
     }
@@ -907,7 +934,9 @@ void RackAudioEngine::AudioThreadProc() {
         UINT32 framesNeeded = outputBufferFrames;
         if (framesNeeded == 0) continue;
 
-        RenderNextBlock(framesNeeded);
+        if (!RenderNextBlock(framesNeeded)) {
+            Sleep(10);
+        }
     }
 
     if (mmcssHandle) {
@@ -1220,6 +1249,11 @@ bool RackAudioEngine::RenderNextBlock(UINT32 framesNeeded) {
         renderClient->ReleaseBuffer(framesNeeded, 0);
     } else {
         LogError("renderClient->GetBuffer failed: " + std::to_string(getBufHr));
+        if (getBufHr == AUDCLNT_E_DEVICE_INVALIDATED || getBufHr == AUDCLNT_E_RESOURCES_INVALIDATED) {
+            if (shmHeader) {
+                shmHeader->dacReady.store(0, std::memory_order_release);
+            }
+        }
         return false;
     }
 
