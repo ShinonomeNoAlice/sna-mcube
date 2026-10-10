@@ -274,37 +274,69 @@ PluginRuntimeState PresetManager::GetPluginRuntimeState(const std::string& path)
 std::vector<RackPreset> PresetManager::GetAvailablePresets() {
     cachedPresets.clear();
     auto exeDir = GetExecutableDir();
-    std::vector<std::string> searchDirs = {
-        "presets",
-        "../presets",
-        (exeDir / "presets").string(),
-        (exeDir / ".." / "presets").string(),
-        (exeDir / ".." / ".." / ".." / ".." / ".." / "presets").string(),
-        GetPresetsDirPath()
+    std::vector<fs::path> candidateDirs = {
+        fs::current_path() / "presets",
+        exeDir / "presets",
+        exeDir / ".." / "presets",
+        exeDir / ".." / ".." / ".." / ".." / ".." / "presets",
+        exeDir / ".." / ".." / ".." / ".." / ".." / ".." / "presets",
+        fs::path(GetPresetsDirPath())
     };
+
+    // Deduplicate valid directories by canonical path
+    std::vector<fs::path> uniqueDirs;
+    for (const auto& dirPath : candidateDirs) {
+        std::error_code ec;
+        if (fs::exists(dirPath, ec) && fs::is_directory(dirPath, ec)) {
+            fs::path canon = fs::canonical(dirPath, ec);
+            if (!ec) {
+                if (std::find(uniqueDirs.begin(), uniqueDirs.end(), canon) == uniqueDirs.end()) {
+                    uniqueDirs.push_back(canon);
+                }
+            }
+        }
+    }
+
+    std::vector<fs::path> checkedFilePaths;
+    std::vector<std::string> seenPresetNames;
 
     // Also check APPDATA wasapiexclusive_vst.toml
     char* appdata = nullptr;
     size_t len = 0;
     if (_dupenv_s(&appdata, &len, "APPDATA") == 0 && appdata != nullptr) {
         fs::path mcToml = fs::path(appdata) / "musikcube" / "wasapiexclusive_vst.toml";
-        if (fs::exists(mcToml)) {
-            RackPreset p = LoadPreset(mcToml.string());
-            p.name = "wasapiexclusive_vst (Legacy Musikcube)";
-            cachedPresets.push_back(p);
+        std::error_code ec;
+        if (fs::exists(mcToml, ec)) {
+            fs::path canon = fs::canonical(mcToml, ec);
+            if (!ec) {
+                checkedFilePaths.push_back(canon);
+                RackPreset p = LoadPreset(canon.string());
+                p.name = "wasapiexclusive_vst (Legacy Musikcube)";
+                seenPresetNames.push_back(p.name);
+                cachedPresets.push_back(p);
+            }
         }
         free(appdata);
     }
 
-    std::vector<std::string> checkedPaths;
-    for (const auto& dirStr : searchDirs) {
-        if (!fs::exists(dirStr)) continue;
-        for (const auto& entry : fs::directory_iterator(dirStr)) {
-            if (entry.is_regular_file() && entry.path().extension() == ".toml") {
-                std::string pStr = entry.path().string();
-                if (std::find(checkedPaths.begin(), checkedPaths.end(), pStr) == checkedPaths.end()) {
-                    checkedPaths.push_back(pStr);
-                    cachedPresets.push_back(LoadPreset(pStr));
+    for (const auto& dir : uniqueDirs) {
+        std::error_code ec;
+        for (const auto& entry : fs::directory_iterator(dir, ec)) {
+            if (entry.is_regular_file(ec) && entry.path().extension() == ".toml") {
+                fs::path canonFile = fs::canonical(entry.path(), ec);
+                if (ec) canonFile = entry.path();
+
+                if (std::find(checkedFilePaths.begin(), checkedFilePaths.end(), canonFile) == checkedFilePaths.end()) {
+                    checkedFilePaths.push_back(canonFile);
+
+                    RackPreset preset = LoadPreset(canonFile.string());
+                    if (!preset.name.empty()) {
+                        // Avoid duplicate preset names if copies exist under different directory structures
+                        if (std::find(seenPresetNames.begin(), seenPresetNames.end(), preset.name) == seenPresetNames.end()) {
+                            seenPresetNames.push_back(preset.name);
+                            cachedPresets.push_back(preset);
+                        }
+                    }
                 }
             }
         }
