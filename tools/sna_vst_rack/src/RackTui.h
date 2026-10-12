@@ -21,9 +21,21 @@ enum class ModalType {
     None,
     PresetPicker,
     ThemePicker,
-    DacSettings,
+    Settings,
     DevicePicker,
     SavePresetPrompt
+};
+
+struct RackDisplayRow {
+    enum Type { Ingress, Soxr, Headroom, Plugin } type;
+    size_t pluginIndex = 0;
+};
+
+struct ClickableRegion {
+    int y = 0;
+    int xStart = 0;
+    int xEnd = 0;
+    int actionKey = 0;
 };
 
 class RackTui {
@@ -49,11 +61,12 @@ private:
     void DrawStatusLine(int curY, int width);
     void DrawHotkeyBar(int curY, int width);
 
-    void DrawMeter(WINDOW* win, int y, int x, float peakDb, float rmsDb, float ispDb, float peakHoldDb, bool isSelected);
+    void DrawMeter(WINDOW* win, int y, int x, int nominalWidth, int ispWidth,
+                   float peakDb, float rmsDb, float ispDb, float peakHoldDb, bool isSelected);
 
     void RenderPresetModal(int width, int height);
     void RenderThemeModal(int width, int height);
-    void RenderDacModal(int width, int height);
+    void RenderSettingsModal(int width, int height);
     void RenderDevicePickerModal(int width, int height);
     void RenderSavePresetModal(int width, int height);
 
@@ -65,6 +78,13 @@ private:
     ModalType currentModal = ModalType::None;
     int modalSelectedIndex = 0;
     std::string textInputBuffer;
+
+    std::vector<ClickableRegion> activeHotkeyRegions;
+    std::vector<std::pair<int, size_t>> activePluginRowRegions;
+    int activeStateColStart = 0;
+    int activeStateColEnd = 0;
+    std::vector<std::pair<int, int>> activeModalRowRegions; // y -> modal index
+    int modalBoxStartY = 0, modalBoxStartX = 0, modalBoxH = 0, modalBoxW = 0;
 
     double currentFps = 60.0;
     std::chrono::steady_clock::time_point lastFrameTime;

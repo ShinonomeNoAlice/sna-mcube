@@ -621,8 +621,8 @@ void VstPlugin::UpdateTelemetry(float** outputs, int numSamples, int numChannels
     }
 
     float rms = std::sqrt(sumSq / (numSamples * chCount));
-    float curPeakDb = (peak > 1e-5f) ? (20.0f * std::log10(peak)) : -100.0f;
-    float curRmsDb = (rms > 1e-5f) ? (20.0f * std::log10(rms)) : -100.0f;
+    float curPeakDb = (peak > 1e-15f) ? (20.0f * std::log10(peak)) : kSilenceDb;
+    float curRmsDb = (rms > 1e-15f) ? (20.0f * std::log10(rms)) : kSilenceDb;
 
     auto now = std::chrono::steady_clock::now();
     float dt = std::chrono::duration<float>(now - lastTelemetryTime).count();
@@ -635,13 +635,19 @@ void VstPlugin::UpdateTelemetry(float** outputs, int numSamples, int numChannels
     telemetry.peakDb.store(newPeak, std::memory_order_relaxed);
     telemetry.rmsDb.store(curRmsDb, std::memory_order_relaxed);
 
+    // Track all-time max peak
+    float prevMax = telemetry.maxPeakDb.load(std::memory_order_relaxed);
+    if (curPeakDb > prevMax) {
+        telemetry.maxPeakDb.store(curPeakDb, std::memory_order_relaxed);
+    }
+
     // Inter-Sample Peak overshoot (> 0.0 dBFS)
     if (curPeakDb > 0.0f) {
         telemetry.truePeakIspDb.store(curPeakDb, std::memory_order_relaxed);
     } else {
         float prevIsp = telemetry.truePeakIspDb.load(std::memory_order_relaxed);
         if (prevIsp > -90.0f) {
-            telemetry.truePeakIspDb.store((std::max)(-100.0f, prevIsp - (25.0f * dt)), std::memory_order_relaxed);
+            telemetry.truePeakIspDb.store((std::max)(kSilenceDb, prevIsp - (25.0f * dt)), std::memory_order_relaxed);
         }
     }
 
@@ -657,6 +663,10 @@ void VstPlugin::UpdateTelemetry(float** outputs, int numSamples, int numChannels
             telemetry.peakHoldDb.store((std::max)(newPeak, decayed), std::memory_order_relaxed);
         }
     }
+}
+
+void VstPlugin::ResetMaxPeak() {
+    telemetry.maxPeakDb.store(kSilenceDb, std::memory_order_relaxed);
 }
 
 void VstPlugin::Process(float** inputs, float** outputs, int numSamples, int numChannels) {
@@ -974,6 +984,13 @@ void VstChain::ToggleUi(size_t i) {
     std::lock_guard<std::mutex> lock(chainMutex);
     if (i < plugins.size() && plugins[i]) {
         plugins[i]->ToggleUi();
+    }
+}
+
+void VstChain::ResetAllMaxPeaks() {
+    std::lock_guard<std::mutex> lock(chainMutex);
+    for (auto& p : plugins) {
+        if (p) p->ResetMaxPeak();
     }
 }
 

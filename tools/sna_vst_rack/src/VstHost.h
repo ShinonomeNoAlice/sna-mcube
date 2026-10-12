@@ -34,11 +34,14 @@ void LogDebug(const std::string& message);
 
 class VstChain;
 
+constexpr float kSilenceDb = -300.0f;
+
 struct PluginTelemetry {
-    std::atomic<float> peakDb{-100.0f};
-    std::atomic<float> rmsDb{-100.0f};
-    std::atomic<float> truePeakIspDb{-100.0f};
-    std::atomic<float> peakHoldDb{-100.0f};
+    std::atomic<float> peakDb{kSilenceDb};
+    std::atomic<float> rmsDb{kSilenceDb};
+    std::atomic<float> truePeakIspDb{kSilenceDb};
+    std::atomic<float> peakHoldDb{kSilenceDb};
+    std::atomic<float> maxPeakDb{kSilenceDb};
     std::chrono::steady_clock::time_point peakHoldTime{std::chrono::steady_clock::now()};
 };
 
@@ -81,6 +84,7 @@ public:
     void SavePreset(const std::string& path);
     void LoadPreset(const std::string& path);
     const PluginTelemetry& GetTelemetry() const { return telemetry; }
+    void ResetMaxPeak();
 
 private:
     void SetupProcessing();
@@ -156,6 +160,7 @@ public:
     void SwapPlugins(size_t i, size_t j);
     void ToggleBypass(size_t i);
     void ToggleUi(size_t i);
+    void ResetAllMaxPeaks();
 
     double GetCurrentSampleRate() const { return currentSampleRate; }
     int GetCurrentBlockSize() const { return currentBlockSize; }
