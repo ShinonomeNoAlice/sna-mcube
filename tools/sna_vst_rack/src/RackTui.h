@@ -72,15 +72,21 @@ private:
 
     void DrawBox(WINDOW* win, int startY, int startX, int h, int w, const std::string& title, ColorRole borderRole);
 
+    void BuildDisplayRows();
+    void SyncPipelineStagesFromDisplayRows();
+    void MoveSelectedRowUp();
+    void MoveSelectedRowDown();
+
     std::atomic<bool> isRunning{false};
-    int selectedPluginIndex = 0;
+    int selectedRowIndex = 1;
 
     ModalType currentModal = ModalType::None;
     int modalSelectedIndex = 0;
     std::string textInputBuffer;
 
+    std::vector<RackDisplayRow> cachedDisplayRows;
     std::vector<ClickableRegion> activeHotkeyRegions;
-    std::vector<std::pair<int, size_t>> activePluginRowRegions;
+    std::vector<std::pair<int, int>> activeRackRowRegions; // y -> displayRow index
     int activeStateColStart = 0;
     int activeStateColEnd = 0;
     std::vector<std::pair<int, int>> activeModalRowRegions; // y -> modal index

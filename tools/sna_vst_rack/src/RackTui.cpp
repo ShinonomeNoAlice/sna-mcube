@@ -76,6 +76,9 @@ void RackTui::Initialize() {
         ThemeEngine::Instance().SetTheme(savedTheme);
     }
 
+    BuildDisplayRows();
+    selectedRowIndex = 1;
+
     lastFrameTime = std::chrono::steady_clock::now();
     fpsTimerStart = lastFrameTime;
     frameCount = 0;
@@ -139,6 +142,118 @@ void RackTui::Run() {
     timeEndPeriod(1);
 }
 
+void RackTui::BuildDisplayRows() {
+    cachedDisplayRows.clear();
+    cachedDisplayRows.push_back({ RackDisplayRow::Ingress, 0 });
+
+    int preOsCount = RackAudioEngine::Instance().GetPreOversamplingCount();
+    int preHrCount = RackAudioEngine::Instance().GetPreHeadroomCount();
+    auto* chain = RackAudioEngine::Instance().GetVstChain();
+    size_t count = chain ? chain->GetPluginCount() : 0;
+
+    bool soxrEmitted = false;
+    bool headroomEmitted = false;
+
+    if (preOsCount == 0) {
+        cachedDisplayRows.push_back({ RackDisplayRow::Soxr, 0 });
+        soxrEmitted = true;
+        if (preHrCount == 0) {
+            cachedDisplayRows.push_back({ RackDisplayRow::Headroom, 0 });
+            headroomEmitted = true;
+        }
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+        cachedDisplayRows.push_back({ RackDisplayRow::Plugin, i });
+        if (!soxrEmitted && (static_cast<int>(i + 1) == preOsCount)) {
+            cachedDisplayRows.push_back({ RackDisplayRow::Soxr, 0 });
+            soxrEmitted = true;
+            if (preHrCount == preOsCount) {
+                cachedDisplayRows.push_back({ RackDisplayRow::Headroom, 0 });
+                headroomEmitted = true;
+            }
+        }
+        if (!headroomEmitted && preHrCount > 0 && (static_cast<int>(i + 1) == preHrCount)) {
+            cachedDisplayRows.push_back({ RackDisplayRow::Headroom, 0 });
+            headroomEmitted = true;
+        }
+    }
+
+    if (!soxrEmitted) {
+        cachedDisplayRows.push_back({ RackDisplayRow::Soxr, 0 });
+        soxrEmitted = true;
+    }
+    if (!headroomEmitted) {
+        cachedDisplayRows.push_back({ RackDisplayRow::Headroom, 0 });
+        headroomEmitted = true;
+    }
+}
+
+void RackTui::SyncPipelineStagesFromDisplayRows() {
+    auto* chain = RackAudioEngine::Instance().GetVstChain();
+    size_t pluginCount = chain ? chain->GetPluginCount() : 0;
+
+    int newPreOs = 0;
+    bool foundSoxr = false;
+    int newPreHr = 0;
+    bool foundHr = false;
+
+    size_t pIdx = 0;
+    for (auto& row : cachedDisplayRows) {
+        if (row.type == RackDisplayRow::Soxr) {
+            foundSoxr = true;
+        } else if (row.type == RackDisplayRow::Headroom) {
+            foundHr = true;
+        } else if (row.type == RackDisplayRow::Plugin) {
+            row.pluginIndex = pIdx++;
+            if (!foundSoxr) newPreOs++;
+            if (!foundHr) newPreHr++;
+        }
+    }
+
+    if (!foundHr || newPreHr >= static_cast<int>(pluginCount)) {
+        newPreHr = -1; // Default: end of chain
+    }
+
+    RackAudioEngine::Instance().SetPreOversamplingCount(newPreOs);
+    RackAudioEngine::Instance().SetPreHeadroomCount(newPreHr);
+}
+
+void RackTui::MoveSelectedRowUp() {
+    if (selectedRowIndex <= 1 || selectedRowIndex >= static_cast<int>(cachedDisplayRows.size())) return;
+    int targetRow = selectedRowIndex - 1;
+    if (targetRow < 1) return; // Cannot swap past Ingress (row 0)
+
+    auto& curItem = cachedDisplayRows[selectedRowIndex];
+    auto& targetItem = cachedDisplayRows[targetRow];
+
+    auto* chain = RackAudioEngine::Instance().GetVstChain();
+    if (curItem.type == RackDisplayRow::Plugin && targetItem.type == RackDisplayRow::Plugin) {
+        if (chain) chain->SwapPlugins(curItem.pluginIndex, targetItem.pluginIndex);
+    }
+
+    std::swap(cachedDisplayRows[selectedRowIndex], cachedDisplayRows[targetRow]);
+    selectedRowIndex = targetRow;
+    SyncPipelineStagesFromDisplayRows();
+}
+
+void RackTui::MoveSelectedRowDown() {
+    if (selectedRowIndex < 1 || selectedRowIndex + 1 >= static_cast<int>(cachedDisplayRows.size())) return;
+    int targetRow = selectedRowIndex + 1;
+
+    auto& curItem = cachedDisplayRows[selectedRowIndex];
+    auto& targetItem = cachedDisplayRows[targetRow];
+
+    auto* chain = RackAudioEngine::Instance().GetVstChain();
+    if (curItem.type == RackDisplayRow::Plugin && targetItem.type == RackDisplayRow::Plugin) {
+        if (chain) chain->SwapPlugins(curItem.pluginIndex, targetItem.pluginIndex);
+    }
+
+    std::swap(cachedDisplayRows[selectedRowIndex], cachedDisplayRows[targetRow]);
+    selectedRowIndex = targetRow;
+    SyncPipelineStagesFromDisplayRows();
+}
+
 void RackTui::ProcessInput(int ch) {
     if (ch == KEY_RESIZE) {
         OnWindowResized();
@@ -189,15 +304,30 @@ void RackTui::ProcessInput(int ch) {
             }
 
             // In main screen
-            for (const auto& pr : activePluginRowRegions) {
+            for (const auto& pr : activeRackRowRegions) {
                 if (event.y == pr.first) {
-                    selectedPluginIndex = static_cast<int>(pr.second);
-                    if (event.x >= activeStateColStart && event.x <= activeStateColEnd) {
-                        auto* chain = RackAudioEngine::Instance().GetVstChain();
-                        if (chain) chain->ToggleBypass(selectedPluginIndex);
-                    } else if (event.bstate & BUTTON1_DOUBLE_CLICKED) {
-                        auto* chain = RackAudioEngine::Instance().GetVstChain();
-                        if (chain) chain->ToggleUi(selectedPluginIndex);
+                    selectedRowIndex = pr.second;
+                    if (selectedRowIndex >= 0 && selectedRowIndex < static_cast<int>(cachedDisplayRows.size())) {
+                        const auto& row = cachedDisplayRows[selectedRowIndex];
+                        if (row.type == RackDisplayRow::Plugin) {
+                            if (event.x >= activeStateColStart && event.x <= activeStateColEnd) {
+                                auto* chain = RackAudioEngine::Instance().GetVstChain();
+                                if (chain) chain->ToggleBypass(row.pluginIndex);
+                            } else if (event.bstate & BUTTON1_DOUBLE_CLICKED) {
+                                auto* chain = RackAudioEngine::Instance().GetVstChain();
+                                if (chain) chain->ToggleUi(row.pluginIndex);
+                            }
+                        } else if (row.type == RackDisplayRow::Soxr) {
+                            if ((event.x >= activeStateColStart && event.x <= activeStateColEnd) || (event.bstate & BUTTON1_DOUBLE_CLICKED)) {
+                                std::string cur = RackAudioEngine::Instance().GetOversamplingMode();
+                                RackAudioEngine::Instance().SetOversamplingMode(cur == "No Scaling" ? "Max (Integer Scaling)" : "No Scaling");
+                            }
+                        } else if (row.type == RackDisplayRow::Headroom) {
+                            if ((event.x >= activeStateColStart && event.x <= activeStateColEnd) || (event.bstate & BUTTON1_DOUBLE_CLICKED)) {
+                                double hr = RackAudioEngine::Instance().GetHeadroomDb();
+                                RackAudioEngine::Instance().SetHeadroomDb(hr < -0.01 ? 0.0 : -1.0);
+                            }
+                        }
                     }
                     return;
                 }
@@ -231,6 +361,8 @@ void RackTui::ProcessInput(int ch) {
                     RackAudioEngine::Instance().GetVstChain()->LoadPreset(selPreset);
                     RackAudioEngine::Instance().SetPreOversamplingCount(selPreset.preOversamplingCount);
                     RackAudioEngine::Instance().SetPreHeadroomCount(selPreset.preHeadroomCount);
+                    BuildDisplayRows();
+                    selectedRowIndex = 1;
                 }
                 currentModal = ModalType::None;
             } else if (ch == 's' || ch == 'S') {
@@ -264,7 +396,7 @@ void RackTui::ProcessInput(int ch) {
             std::vector<int> blockSizeOptions = { 256, 512, 1024, 2048 };
             auto themes = ThemeEngine::Instance().GetAvailableThemes();
 
-            const int kTotalSettingsRows = 10;
+            const int kTotalSettingsRows = 8;
             if (ch == KEY_UP) {
                 if (modalSelectedIndex > 0) modalSelectedIndex--;
             } else if (ch == KEY_DOWN) {
@@ -352,28 +484,6 @@ void RackTui::ProcessInput(int ch) {
                     RackAudioEngine::Instance().SetHeadroomDb(headroomOptions[idx]);
                 }
             } else if (modalSelectedIndex == 6) {
-                // Pre-Oversampling
-                int cur = RackAudioEngine::Instance().GetPreOversamplingCount();
-                size_t maxCount = RackAudioEngine::Instance().GetVstChain() ? RackAudioEngine::Instance().GetVstChain()->GetPluginCount() : 16;
-                if (ch == 10 || ch == 13 || ch == ' ' || ch == KEY_RIGHT || ch == '+' || ch == '=') {
-                    if (static_cast<size_t>(cur) < maxCount) RackAudioEngine::Instance().SetPreOversamplingCount(cur + 1);
-                    else RackAudioEngine::Instance().SetPreOversamplingCount(0);
-                } else if (ch == KEY_LEFT || ch == '-' || ch == '_') {
-                    if (cur > 0) RackAudioEngine::Instance().SetPreOversamplingCount(cur - 1);
-                    else RackAudioEngine::Instance().SetPreOversamplingCount(static_cast<int>(maxCount));
-                }
-            } else if (modalSelectedIndex == 7) {
-                // Pre-Headroom
-                int cur = RackAudioEngine::Instance().GetPreHeadroomCount();
-                size_t maxCount = RackAudioEngine::Instance().GetVstChain() ? RackAudioEngine::Instance().GetVstChain()->GetPluginCount() : 16;
-                if (ch == 10 || ch == 13 || ch == ' ' || ch == KEY_RIGHT || ch == '+' || ch == '=') {
-                    if (cur < static_cast<int>(maxCount)) RackAudioEngine::Instance().SetPreHeadroomCount(cur + 1);
-                    else RackAudioEngine::Instance().SetPreHeadroomCount(-1);
-                } else if (ch == KEY_LEFT || ch == '-' || ch == '_') {
-                    if (cur > -1) RackAudioEngine::Instance().SetPreHeadroomCount(cur - 1);
-                    else RackAudioEngine::Instance().SetPreHeadroomCount(static_cast<int>(maxCount));
-                }
-            } else if (modalSelectedIndex == 8) {
                 // VST Block Size
                 int cur = PresetManager::Instance().GetSessionState().vstBlockSize;
                 auto it = std::find(blockSizeOptions.begin(), blockSizeOptions.end(), cur);
@@ -387,7 +497,7 @@ void RackTui::ProcessInput(int ch) {
                     PresetManager::Instance().GetSessionState().vstBlockSize = blockSizeOptions[idx];
                     PresetManager::Instance().SaveSessionState();
                 }
-            } else if (modalSelectedIndex == 9) {
+            } else if (modalSelectedIndex == 7) {
                 // Theme
                 std::string cur = ThemeEngine::Instance().GetCurrentThemeName();
                 auto it = std::find(themes.begin(), themes.end(), cur);
@@ -452,32 +562,37 @@ void RackTui::ProcessInput(int ch) {
     }
 
     auto* chain = RackAudioEngine::Instance().GetVstChain();
-    size_t count = chain ? chain->GetPluginCount() : 0;
 
     if (ch == 'q' || ch == 'Q' || ch == 17) { // 17 = Ctrl+Q
         isRunning.store(false);
     } else if (ch == KEY_UP) {
-        if (selectedPluginIndex > 0) selectedPluginIndex--;
+        if (selectedRowIndex > 1) selectedRowIndex--;
     } else if (ch == KEY_DOWN) {
-        if (count > 0 && selectedPluginIndex + 1 < static_cast<int>(count)) selectedPluginIndex++;
+        if (selectedRowIndex + 1 < static_cast<int>(cachedDisplayRows.size())) selectedRowIndex++;
     } else if (ch == ' ') {
-        if (chain && selectedPluginIndex >= 0 && selectedPluginIndex < static_cast<int>(count)) {
-            chain->ToggleBypass(selectedPluginIndex);
+        if (selectedRowIndex >= 1 && selectedRowIndex < static_cast<int>(cachedDisplayRows.size())) {
+            const auto& row = cachedDisplayRows[selectedRowIndex];
+            if (row.type == RackDisplayRow::Plugin) {
+                if (chain) chain->ToggleBypass(row.pluginIndex);
+            } else if (row.type == RackDisplayRow::Soxr) {
+                std::string cur = RackAudioEngine::Instance().GetOversamplingMode();
+                RackAudioEngine::Instance().SetOversamplingMode(cur == "No Scaling" ? "Max (Integer Scaling)" : "No Scaling");
+            } else if (row.type == RackDisplayRow::Headroom) {
+                double hr = RackAudioEngine::Instance().GetHeadroomDb();
+                RackAudioEngine::Instance().SetHeadroomDb(hr < -0.01 ? 0.0 : -1.0);
+            }
         }
     } else if (ch == 10 || ch == 13) { // Enter
-        if (chain && selectedPluginIndex >= 0 && selectedPluginIndex < static_cast<int>(count)) {
-            chain->ToggleUi(selectedPluginIndex);
+        if (selectedRowIndex >= 1 && selectedRowIndex < static_cast<int>(cachedDisplayRows.size())) {
+            const auto& row = cachedDisplayRows[selectedRowIndex];
+            if (row.type == RackDisplayRow::Plugin && chain) {
+                chain->ToggleUi(row.pluginIndex);
+            }
         }
     } else if (ch == '+' || ch == '=') {
-        if (chain && selectedPluginIndex > 0) {
-            chain->SwapPlugins(selectedPluginIndex, selectedPluginIndex - 1);
-            selectedPluginIndex--;
-        }
+        MoveSelectedRowUp();
     } else if (ch == '-' || ch == '_') {
-        if (chain && count > 0 && selectedPluginIndex + 1 < static_cast<int>(count)) {
-            chain->SwapPlugins(selectedPluginIndex, selectedPluginIndex + 1);
-            selectedPluginIndex++;
-        }
+        MoveSelectedRowDown();
     } else if (ch == 'p' || ch == 'P') {
         currentModal = ModalType::PresetPicker;
         modalSelectedIndex = 0;
@@ -641,7 +756,7 @@ void RackTui::DrawDevicePanel(int& curY, int width) {
 }
 
 void RackTui::DrawRackPanel(int& curY, int width, int height) {
-    activePluginRowRegions.clear();
+    activeRackRowRegions.clear();
 
     auto* chain = RackAudioEngine::Instance().GetVstChain();
     std::string presetName = chain ? chain->GetCurrentPresetName() : "No Preset";
@@ -654,9 +769,13 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
 
     DrawBox(stdscr, curY, 1, panelH, panelW, "active rack: [" + presetName + "]", ColorRole::Border);
 
-    // Dynamic grid layout with 2 spaces between columns
-    int colIdx = 2;
-    int colState = colIdx + 4 + 2; // = 8
+    // Dynamic grid layout with exact alignment:
+    // colMarker = 2 (2 chars: "> " or "  ")
+    // colIdx    = 4 (2 chars: "%2zu", " -", " #") -> character sits at col 5!
+    // colState  = 8 (5 chars: "[ON ]", "[BYP]", "[OFF]", "[---]", "STATE")
+    int colMarker = 2;
+    int colIdx = 4;
+    int colState = 8;
     activeStateColStart = colState;
     activeStateColEnd = colState + 4;
 
@@ -690,74 +809,36 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
     mvwprintw(stdscr, curY + 1, colMax, "MAX PEAK");
     ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextDim);
 
-    // Build ordered pipeline representation including fundamental stages
-    std::vector<RackDisplayRow> displayRows;
-    displayRows.push_back({ RackDisplayRow::Ingress, 0 });
-
-    int preOsCount = RackAudioEngine::Instance().GetPreOversamplingCount();
-    int preHrCount = RackAudioEngine::Instance().GetPreHeadroomCount();
-    size_t count = chain ? chain->GetPluginCount() : 0;
-
-    bool soxrEmitted = false;
-    bool headroomEmitted = false;
-
-    if (preOsCount == 0) {
-        displayRows.push_back({ RackDisplayRow::Soxr, 0 });
-        soxrEmitted = true;
-        if (preHrCount == 0) {
-            displayRows.push_back({ RackDisplayRow::Headroom, 0 });
-            headroomEmitted = true;
-        }
-    }
-
-    for (size_t i = 0; i < count; ++i) {
-        displayRows.push_back({ RackDisplayRow::Plugin, i });
-        if (!soxrEmitted && (static_cast<int>(i + 1) == preOsCount)) {
-            displayRows.push_back({ RackDisplayRow::Soxr, 0 });
-            soxrEmitted = true;
-            if (preHrCount == preOsCount) {
-                displayRows.push_back({ RackDisplayRow::Headroom, 0 });
-                headroomEmitted = true;
-            }
-        }
-        if (!headroomEmitted && preHrCount > 0 && (static_cast<int>(i + 1) == preHrCount)) {
-            displayRows.push_back({ RackDisplayRow::Headroom, 0 });
-            headroomEmitted = true;
-        }
-    }
-
-    if (!soxrEmitted) {
-        displayRows.push_back({ RackDisplayRow::Soxr, 0 });
-        soxrEmitted = true;
-    }
-    if (!headroomEmitted) {
-        displayRows.push_back({ RackDisplayRow::Headroom, 0 });
-        headroomEmitted = true;
+    // Keep cachedDisplayRows up to date
+    if (cachedDisplayRows.empty()) {
+        BuildDisplayRows();
     }
 
     int rowY = curY + 2;
-    for (size_t r = 0; r < displayRows.size() && (rowY < curY + panelH - 1); ++r, ++rowY) {
-        const auto& dRow = displayRows[r];
+    for (size_t r = 0; r < cachedDisplayRows.size() && (rowY < curY + panelH - 1); ++r, ++rowY) {
+        const auto& dRow = cachedDisplayRows[r];
 
         // Clear row content between borders
         mvwprintw(stdscr, rowY, 2, "%*s", panelW - 3, "");
 
+        activeRackRowRegions.push_back({ rowY, static_cast<int>(r) });
+        bool isSel = (static_cast<int>(r) == selectedRowIndex);
+
         if (dRow.type == RackDisplayRow::Plugin) {
             size_t i = dRow.pluginIndex;
-            auto* plugin = chain->GetPlugin(i);
+            auto* plugin = chain ? chain->GetPlugin(i) : nullptr;
             if (!plugin) continue;
 
-            activePluginRowRegions.push_back({ rowY, i });
-            bool isSel = (static_cast<int>(i) == selectedPluginIndex);
-
-            // 1. Marker and Index
+            // 1. Marker and Index (both separated cleanly)
             if (isSel) {
                 ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextHighlight);
-                mvwprintw(stdscr, rowY, colIdx, "> %2zu", i + 1);
+                mvwprintw(stdscr, rowY, colMarker, "> ");
+                mvwprintw(stdscr, rowY, colIdx, "%2zu", i + 1);
                 ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextHighlight);
             } else {
                 ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextDim);
-                mvwprintw(stdscr, rowY, colIdx, "  %2zu", i + 1);
+                mvwprintw(stdscr, rowY, colMarker, "  ");
+                mvwprintw(stdscr, rowY, colIdx, "%2zu", i + 1);
                 ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextDim);
             }
 
@@ -823,10 +904,30 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
                 ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextHighlight);
             }
         } else {
-            // Pipeline structural stage (greyed out)
-            ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextDim);
-            mvwprintw(stdscr, rowY, colIdx, "  - ");
-            mvwprintw(stdscr, rowY, colState, "[---]");
+            // Pipeline structural stage (Ingress, Soxr, Headroom)
+            ColorRole stageRole = isSel ? ColorRole::TextHighlight : ColorRole::TextDim;
+            ThemeEngine::Instance().ApplyAttr(stdscr, stageRole);
+            mvwprintw(stdscr, rowY, colMarker, isSel ? "> " : "  ");
+            mvwprintw(stdscr, rowY, colIdx, " -");
+            ThemeEngine::Instance().RemoveAttr(stdscr, stageRole);
+
+            if (dRow.type == RackDisplayRow::Ingress) {
+                ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextDim);
+                mvwprintw(stdscr, rowY, colState, "[---]");
+                ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextDim);
+            } else if (dRow.type == RackDisplayRow::Soxr) {
+                std::string curOs = RackAudioEngine::Instance().GetOversamplingMode();
+                bool active = (curOs != "No Scaling");
+                ThemeEngine::Instance().ApplyAttr(stdscr, active ? ColorRole::StatusOk : ColorRole::StatusBypass);
+                mvwprintw(stdscr, rowY, colState, active ? "[ON ]" : "[BYP]");
+                ThemeEngine::Instance().RemoveAttr(stdscr, active ? ColorRole::StatusOk : ColorRole::StatusBypass);
+            } else if (dRow.type == RackDisplayRow::Headroom) {
+                double hrDb = RackAudioEngine::Instance().GetHeadroomDb();
+                bool active = (std::abs(hrDb) > 0.01);
+                ThemeEngine::Instance().ApplyAttr(stdscr, active ? ColorRole::StatusOk : ColorRole::StatusBypass);
+                mvwprintw(stdscr, rowY, colState, active ? "[ON ]" : "[BYP]");
+                ThemeEngine::Instance().RemoveAttr(stdscr, active ? ColorRole::StatusOk : ColorRole::StatusBypass);
+            }
 
             std::string label;
             if (dRow.type == RackDisplayRow::Ingress) {
@@ -849,11 +950,16 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
             if (static_cast<int>(label.length()) > nameWidth) {
                 label = label.substr(0, nameWidth - 3) + "...";
             }
+
+            ThemeEngine::Instance().ApplyAttr(stdscr, stageRole);
             mvwprintw(stdscr, rowY, colName, "%-*s", nameWidth, label.c_str());
             mvwprintw(stdscr, rowY, colPeak, " ....   ");
             mvwprintw(stdscr, rowY, colRms, " ....   ");
             mvwprintw(stdscr, rowY, colMax, " ....   ");
-            ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextDim);
+            if (isSel) {
+                mvwprintw(stdscr, rowY, endX - 2, "<");
+            }
+            ThemeEngine::Instance().RemoveAttr(stdscr, stageRole);
         }
     }
 
@@ -896,15 +1002,28 @@ void RackTui::DrawHotkeyBar(int curY, int width) {
     std::vector<HotkeyItem> items;
 
     if (currentModal == ModalType::None) {
-        items = {
-            { "Space", "bypass", ' ' },
-            { "Enter", "gui", 10 },
-            { "p", "presets", 'p' },
-            { "+ / -", "reorder", '+' },
-            { "s", "settings", 's' },
-            { "r", "reset peak", 'r' },
-            { "^Q", "quit", 17 }
-        };
+        bool isPlugin = false;
+        bool isStage = false;
+        if (selectedRowIndex >= 1 && selectedRowIndex < static_cast<int>(cachedDisplayRows.size())) {
+            if (cachedDisplayRows[selectedRowIndex].type == RackDisplayRow::Plugin) {
+                isPlugin = true;
+            } else if (cachedDisplayRows[selectedRowIndex].type == RackDisplayRow::Soxr ||
+                       cachedDisplayRows[selectedRowIndex].type == RackDisplayRow::Headroom) {
+                isStage = true;
+            }
+        }
+
+        if (isPlugin) {
+            items.push_back({ "Space", "bypass", ' ' });
+            items.push_back({ "Enter", "gui", 10 });
+        } else if (isStage) {
+            items.push_back({ "Space", "toggle", ' ' });
+        }
+        items.push_back({ "+ / -", "reorder", '+' });
+        items.push_back({ "p", "presets", 'p' });
+        items.push_back({ "s", "settings", 's' });
+        items.push_back({ "r", "reset peak", 'r' });
+        items.push_back({ "^Q", "quit", 17 });
     } else if (currentModal == ModalType::Settings) {
         items = {
             { "Up/Down", "navigate", KEY_UP },
@@ -1051,7 +1170,7 @@ void RackTui::RenderSettingsModal(int width, int height) {
     activeModalRowRegions.clear();
 
     int modalW = (std::min)(width - 6, 72);
-    int modalH = 19;
+    int modalH = 17;
     int startX = (width - modalW) / 2;
     int startY = (height - modalH) / 2;
 
@@ -1075,23 +1194,14 @@ void RackTui::RenderSettingsModal(int width, int height) {
     double bufMs = RackAudioEngine::Instance().GetDacBufferMs();
     int settlingMs = RackAudioEngine::Instance().GetDacSettlingMs();
     double headroomDb = RackAudioEngine::Instance().GetHeadroomDb();
-    int preOsCount = RackAudioEngine::Instance().GetPreOversamplingCount();
-    int preHrCount = RackAudioEngine::Instance().GetPreHeadroomCount();
     int blockSize = PresetManager::Instance().GetSessionState().vstBlockSize;
     if (blockSize <= 0) blockSize = 1024;
     std::string themeName = ThemeEngine::Instance().GetCurrentThemeName();
 
-    char bufStr[32], setStr[32], hrStr[32], preOsStr[48], preHrStr[48], bsStr[32];
+    char bufStr[32], setStr[32], hrStr[32], bsStr[32];
     sprintf_s(bufStr, "%.1f ms", bufMs);
     sprintf_s(setStr, "%d ms", settlingMs);
     sprintf_s(hrStr, "%.1f dB", headroomDb);
-    if (preOsCount <= 0) sprintf_s(preOsStr, "None (all post-SoXR)");
-    else sprintf_s(preOsStr, "%d plugin(s) at native rate", preOsCount);
-
-    if (preHrCount < 0) sprintf_s(preHrStr, "Default (end of chain)");
-    else if (preHrCount == 0) sprintf_s(preHrStr, "Post-SoXR (before all post-VSTs)");
-    else sprintf_s(preHrStr, "After slot #%d", preHrCount);
-
     sprintf_s(bsStr, "%d frames", blockSize);
 
     struct SettingItem {
@@ -1119,15 +1229,13 @@ void RackTui::RenderSettingsModal(int width, int height) {
             {
                 { 4, { "SoXR Quality:",     soxrQ } },
                 { 5, { "Headroom Gain:",    hrStr } },
-                { 6, { "Pre-Oversampling:", preOsStr } },
-                { 7, { "Pre-Headroom:",     preHrStr } },
-                { 8, { "VST Block Size:",   bsStr } }
+                { 6, { "VST Block Size:",   bsStr } }
             }
         },
         {
             "Appearance",
             {
-                { 9, { "Color Theme:",      themeName } }
+                { 7, { "Color Theme:",      themeName } }
             }
         }
     };
