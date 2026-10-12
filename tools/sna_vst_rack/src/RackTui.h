@@ -23,7 +23,9 @@ enum class ModalType {
     ThemePicker,
     Settings,
     DevicePicker,
-    SavePresetPrompt
+    SavePresetPrompt,
+    SoxrPicker,
+    HeadroomPicker
 };
 
 struct RackDisplayRow {
@@ -69,6 +71,8 @@ private:
     void RenderSettingsModal(int width, int height);
     void RenderDevicePickerModal(int width, int height);
     void RenderSavePresetModal(int width, int height);
+    void RenderSoxrModal(int width, int height);
+    void RenderHeadroomModal(int width, int height);
 
     void DrawBox(WINDOW* win, int startY, int startX, int h, int w, const std::string& title, ColorRole borderRole);
 
