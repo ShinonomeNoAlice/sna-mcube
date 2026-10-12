@@ -13,6 +13,7 @@
 #include <mutex>
 #include <algorithm>
 #include <chrono>
+#include <limits>
 #include <Windows.h>
 
 #include "public.sdk/source/vst/hosting/module.h"
@@ -27,10 +28,18 @@
 
 #include "PresetManager.h"
 
+struct LogEntry {
+    std::string timestamp;
+    std::string level;
+    std::string message;
+};
+
 void LogInfo(const std::string& message);
 void LogWarning(const std::string& message);
 void LogError(const std::string& message);
 void LogDebug(const std::string& message);
+std::vector<LogEntry> GetRecentLogs();
+void ClearLogs();
 
 class VstChain;
 
@@ -76,6 +85,8 @@ public:
     VstChain* GetChain() const { return chain; }
     std::string GetPath() const { return dllPath; }
     std::string GetPresetPath() const { return presetPath; }
+    std::string GetPresetData() const { return presetData; }
+    void SetPresetData(const std::string& d) { presetData = d; }
     std::string GetWindowTitle() const { return customTitle.empty() ? vstName : customTitle; }
     int GetOrderIndex() const { return orderIndex; }
     void SetOrderIndex(int idx) { orderIndex = idx; }
@@ -83,6 +94,9 @@ public:
     bool IsLoaded() const { return isLoaded; }
     void SavePreset(const std::string& path);
     void LoadPreset(const std::string& path);
+    std::string SavePresetToMemory();
+    bool LoadPresetFromMemory(const std::string& binaryData);
+    void SetPresetPath(const std::string& p) { presetPath = p; }
     const PluginTelemetry& GetTelemetry() const { return telemetry; }
     void ResetMaxPeak();
 
@@ -95,6 +109,7 @@ private:
 
     std::string dllPath;
     std::string presetPath;
+    std::string presetData;
     bool showUiDesired = false;
     bool showUi = false;
     bool autoFocus = false;
@@ -161,6 +176,9 @@ public:
     void ToggleBypass(size_t i);
     void ToggleUi(size_t i);
     void ResetAllMaxPeaks();
+
+    bool AddPlugin(const std::string& vst3Path, const std::string& windowTitle = "", size_t insertAt = (std::numeric_limits<size_t>::max)());
+    bool RemovePlugin(size_t index);
 
     double GetCurrentSampleRate() const { return currentSampleRate; }
     int GetCurrentBlockSize() const { return currentBlockSize; }

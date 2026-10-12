@@ -3,6 +3,7 @@
 #include <fstream>
 #include <filesystem>
 #include <map>
+#include <deque>
 #include <mutex>
 #include <chrono>
 #include <cmath>
@@ -25,6 +26,9 @@ static std::mutex gModuleCacheMutex;
 static std::map<std::string, VST3::Hosting::Module::Ptr> gModuleCache;
 
 static std::mutex gLogMutex;
+static std::deque<LogEntry> gRecentLogs;
+constexpr size_t kMaxLogEntries = 600;
+
 static std::string GetLogFilePath() {
     char* appdata = nullptr;
     size_t len = 0;
@@ -39,24 +43,40 @@ static std::string GetLogFilePath() {
 
 static void LogToFile(const std::string& prefix, const std::string& message) {
     std::lock_guard<std::mutex> lock(gLogMutex);
+    auto now = std::chrono::system_clock::now();
+    auto time_t_val = std::chrono::system_clock::to_time_t(now);
+    struct tm tm_buf;
+    localtime_s(&tm_buf, &time_t_val);
+    char timeStr[32];
+    strftime(timeStr, sizeof(timeStr), "%H:%M:%S", &tm_buf);
+
     static std::string logPath = GetLogFilePath();
     std::ofstream ofs(logPath, std::ios::app);
     if (ofs.is_open()) {
-        auto now = std::chrono::system_clock::now();
-        auto time_t_val = std::chrono::system_clock::to_time_t(now);
-        struct tm tm_buf;
-        localtime_s(&tm_buf, &time_t_val);
-        char timeStr[32];
-        strftime(timeStr, sizeof(timeStr), "%H:%M:%S", &tm_buf);
         ofs << "[" << timeStr << "]" << prefix << " " << message << "\n";
     }
     OutputDebugStringA((prefix + " " + message + "\n").c_str());
+
+    gRecentLogs.push_back({ timeStr, prefix, message });
+    if (gRecentLogs.size() > kMaxLogEntries) {
+        gRecentLogs.pop_front();
+    }
 }
 
 void LogInfo(const std::string& message) { LogToFile("[INFO]", message); }
 void LogWarning(const std::string& message) { LogToFile("[WARN]", message); }
 void LogError(const std::string& message) { LogToFile("[ERR ]", message); }
 void LogDebug(const std::string& message) { LogToFile("[DBG ]", message); }
+
+std::vector<LogEntry> GetRecentLogs() {
+    std::lock_guard<std::mutex> lock(gLogMutex);
+    return std::vector<LogEntry>(gRecentLogs.begin(), gRecentLogs.end());
+}
+
+void ClearLogs() {
+    std::lock_guard<std::mutex> lock(gLogMutex);
+    gRecentLogs.clear();
+}
 
 static std::wstring utf8ToUtf16(const std::string& utf8str) {
     if (utf8str.empty()) return std::wstring();
@@ -341,7 +361,7 @@ tresult PLUGIN_API ComponentHandlerHelper::performEdit(ParamID id, ParamValue va
 }
 
 VstPlugin::VstPlugin(const PluginPresetConfig& config, int orderIndex, VstChain* chain)
-    : dllPath(config.path), presetPath(config.presetPath), customTitle(config.windowTitle),
+    : dllPath(config.path), presetPath(config.presetPath), presetData(config.presetData), customTitle(config.windowTitle),
       orderIndex(orderIndex), chain(chain), isBypassed(config.bypass), autoloadEnabled(config.autoload) {
     showUiDesired = config.showUi;
 }
@@ -452,7 +472,13 @@ bool VstPlugin::Load(bool autoFocus) {
         }
     }
 
-    if (!presetPath.empty() && std::filesystem::exists(presetPath)) {
+    if (!presetData.empty()) {
+        std::string rawData = PresetManager::Base64Decode(presetData);
+        if (!rawData.empty()) {
+            LoadPresetFromMemory(rawData);
+            LogInfo("Loaded embedded preset data for: " + GetWindowTitle());
+        }
+    } else if (!presetPath.empty() && std::filesystem::exists(presetPath)) {
         LoadPreset(presetPath);
     }
 
@@ -559,8 +585,34 @@ void VstPlugin::SavePreset(const std::string& path) {
         if (file) {
             file.write(stream->getData().data(), stream->getData().size());
             file.close();
+            loadedPresetPath = path;
+            presetPath = path;
+            LogInfo("Preset saved successfully to: " + path);
+        } else {
+            LogError("Failed to open preset file for writing: " + path);
         }
+    } else {
+        LogError("Steinberg::Vst::PresetFile::savePreset failed for plugin: " + GetWindowTitle());
     }
+}
+
+std::string VstPlugin::SavePresetToMemory() {
+    if (!component) return "";
+    IPtr<MemoryStreamHelper> stream = owned(new MemoryStreamHelper());
+    if (Steinberg::Vst::PresetFile::savePreset(stream, effectId, component, controller)) {
+        return std::string(stream->getData().data(), stream->getData().size());
+    }
+    return "";
+}
+
+bool VstPlugin::LoadPresetFromMemory(const std::string& binaryData) {
+    if (!component || binaryData.empty()) return false;
+    IPtr<MemoryStreamHelper> stream = owned(new MemoryStreamHelper());
+    int32_t written = 0;
+    stream->write((void*)binaryData.data(), (int32_t)binaryData.size(), &written);
+    int64_t pos = 0;
+    stream->seek(0, Steinberg::IBStream::kIBSeekSet, &pos);
+    return Steinberg::Vst::PresetFile::loadPreset(stream, effectId, component, controller);
 }
 
 void VstPlugin::LoadPreset(const std::string& path) {
@@ -910,6 +962,21 @@ LRESULT CALLBACK VstPlugin::WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPAR
             }
             break;
         }
+        case WM_KEYDOWN: {
+            if (wParam == 'S' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+                if (plugin) {
+                    std::string pPath = plugin->GetPresetPath();
+                    if (!pPath.empty()) {
+                        plugin->SavePreset(pPath);
+                        LogInfo("Ctrl+S: Saved preset to " + pPath);
+                    } else {
+                        LogWarning("Ctrl+S: Plugin has no preset path assigned.");
+                    }
+                    return 0;
+                }
+            }
+            break;
+        }
         default:
             break;
     }
@@ -992,6 +1059,70 @@ void VstChain::ResetAllMaxPeaks() {
     for (auto& p : plugins) {
         if (p) p->ResetMaxPeak();
     }
+}
+
+bool VstChain::AddPlugin(const std::string& vst3Path, const std::string& windowTitle, size_t insertAt) {
+    struct AddPluginReq {
+        const std::string* path;
+        const std::string* title;
+        size_t index;
+        bool success;
+    };
+    if (hostThreadId != 0 && GetCurrentThreadId() != hostThreadId && msgHwnd) {
+        AddPluginReq req = { &vst3Path, &windowTitle, insertAt, false };
+        SendMessage(msgHwnd, WM_USER + 105, reinterpret_cast<WPARAM>(&req), 0);
+        return req.success;
+    }
+
+    std::lock_guard<std::mutex> lock(chainMutex);
+    PluginPresetConfig config;
+    config.path = vst3Path;
+    config.windowTitle = windowTitle;
+    config.bypass = false;
+    config.autoload = true;
+    config.showUi = false;
+
+    auto newPlugin = std::make_unique<VstPlugin>(config, static_cast<int>(plugins.size() + 1), this);
+    if (!newPlugin->Load(false)) {
+        LogError("Failed to load plugin: " + vst3Path);
+        return false;
+    }
+    newPlugin->SetSampleRateAndBlockSize(currentSampleRate, currentBlockSize);
+
+    if (insertAt < plugins.size()) {
+        plugins.insert(plugins.begin() + insertAt, std::move(newPlugin));
+    } else {
+        plugins.push_back(std::move(newPlugin));
+    }
+
+    for (size_t idx = 0; idx < plugins.size(); ++idx) {
+        if (plugins[idx]) {
+            plugins[idx]->SetOrderIndex(static_cast<int>(idx + 1));
+        }
+    }
+    LogInfo("Added plugin to chain: " + vst3Path);
+    return true;
+}
+
+bool VstChain::RemovePlugin(size_t index) {
+    if (hostThreadId != 0 && GetCurrentThreadId() != hostThreadId && msgHwnd) {
+        BOOL res = (BOOL)SendMessage(msgHwnd, WM_USER + 106, static_cast<WPARAM>(index), 0);
+        return res != FALSE;
+    }
+
+    std::lock_guard<std::mutex> lock(chainMutex);
+    if (index >= plugins.size()) return false;
+
+    std::string removedName = plugins[index]->GetWindowTitle();
+    plugins.erase(plugins.begin() + index);
+
+    for (size_t idx = 0; idx < plugins.size(); ++idx) {
+        if (plugins[idx]) {
+            plugins[idx]->SetOrderIndex(static_cast<int>(idx + 1));
+        }
+    }
+    LogInfo("Removed plugin from chain: " + removedName);
+    return true;
 }
 
 size_t VstChain::GetPluginCount() const {
@@ -1160,6 +1291,61 @@ LRESULT CALLBACK VstChain::ChainWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, 
             }
         }
         return 0;
+    }
+    if (uMsg == (WM_USER + 105)) {
+        struct AddPluginReq {
+            const std::string* path;
+            const std::string* title;
+            size_t index;
+            bool success;
+        };
+        auto* req = reinterpret_cast<AddPluginReq*>(wParam);
+        if (req && req->path) {
+            std::lock_guard<std::mutex> lock(chain->chainMutex);
+            PluginPresetConfig config;
+            config.path = *req->path;
+            config.windowTitle = req->title ? *req->title : "";
+            config.bypass = false;
+            config.autoload = true;
+            config.showUi = false;
+
+            auto newPlugin = std::make_unique<VstPlugin>(config, static_cast<int>(chain->plugins.size() + 1), chain);
+            if (!newPlugin->Load(false)) {
+                LogError("Failed to load plugin on host thread: " + config.path);
+                req->success = false;
+            } else {
+                newPlugin->SetSampleRateAndBlockSize(chain->currentSampleRate, chain->currentBlockSize);
+                if (req->index < chain->plugins.size()) {
+                    chain->plugins.insert(chain->plugins.begin() + req->index, std::move(newPlugin));
+                } else {
+                    chain->plugins.push_back(std::move(newPlugin));
+                }
+                for (size_t idx = 0; idx < chain->plugins.size(); ++idx) {
+                    if (chain->plugins[idx]) {
+                        chain->plugins[idx]->SetOrderIndex(static_cast<int>(idx + 1));
+                    }
+                }
+                req->success = true;
+                LogInfo("Added plugin on host thread: " + config.path);
+            }
+        }
+        return 0;
+    }
+    if (uMsg == (WM_USER + 106)) {
+        size_t idx = static_cast<size_t>(wParam);
+        std::lock_guard<std::mutex> lock(chain->chainMutex);
+        if (idx < chain->plugins.size()) {
+            std::string removedName = chain->plugins[idx]->GetWindowTitle();
+            chain->plugins.erase(chain->plugins.begin() + idx);
+            for (size_t i = 0; i < chain->plugins.size(); ++i) {
+                if (chain->plugins[i]) {
+                    chain->plugins[i]->SetOrderIndex(static_cast<int>(i + 1));
+                }
+            }
+            LogInfo("Removed plugin on host thread: " + removedName);
+            return TRUE;
+        }
+        return FALSE;
     }
 
     return DefWindowProc(hwnd, uMsg, wParam, lParam);

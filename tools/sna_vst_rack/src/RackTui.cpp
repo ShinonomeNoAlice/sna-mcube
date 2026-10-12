@@ -372,6 +372,41 @@ void RackTui::ProcessInput(int ch) {
             } else if (ch == 's' || ch == 'S') {
                 currentModal = ModalType::SavePresetPrompt;
                 textInputBuffer = "my_custom_preset";
+            } else if (ch == 'u' || ch == 'U') { // Overwrite highlighted preset with current rack
+                if (modalSelectedIndex >= 0 && modalSelectedIndex < static_cast<int>(presets.size())) {
+                    const auto& selPreset = presets[modalSelectedIndex];
+                    auto* chain = RackAudioEngine::Instance().GetVstChain();
+                    std::vector<PluginPresetConfig> cfgs;
+                    for (size_t i = 0; i < chain->GetPluginCount(); ++i) {
+                        auto* p = chain->GetPlugin(i);
+                        if (!p) continue;
+                        PluginPresetConfig c;
+                        c.path = p->GetPath();
+                        c.presetPath = p->GetPresetPath();
+                        std::string rawPreset = p->SavePresetToMemory();
+                        if (!rawPreset.empty()) {
+                            c.presetData = PresetManager::Base64Encode(rawPreset);
+                        } else {
+                            c.presetData = p->GetPresetData();
+                        }
+                        c.windowTitle = p->GetWindowTitle();
+                        c.bypass = p->IsBypassed();
+                        c.autoload = p->IsAutoloadEnabled();
+                        c.showUi = p->GetShowUi();
+                        cfgs.push_back(c);
+                    }
+                    int preOs = RackAudioEngine::Instance().GetPreOversamplingCount();
+                    int preHr = RackAudioEngine::Instance().GetPreHeadroomCount();
+                    PresetManager::Instance().OverwritePreset(selPreset.filePath, selPreset.name, cfgs, preOs, preHr);
+                    currentModal = ModalType::None;
+                }
+            } else if (ch == 'd' || ch == 'D' || ch == KEY_DC) { // Delete highlighted preset
+                if (modalSelectedIndex >= 0 && modalSelectedIndex < static_cast<int>(presets.size())) {
+                    confirmAction = ConfirmAction::DeletePreset;
+                    confirmTargetName = presets[modalSelectedIndex].name;
+                    confirmTargetPath = presets[modalSelectedIndex].filePath;
+                    currentModal = ModalType::ConfirmDeletePrompt;
+                }
             }
             return;
         } else if (currentModal == ModalType::ThemePicker) {
@@ -512,6 +547,13 @@ void RackTui::ProcessInput(int ch) {
                         PluginPresetConfig c;
                         c.path = p->GetPath();
                         c.presetPath = p->GetPresetPath();
+                        // Embed the active plugin state directly as base64 blob into TOML
+                        std::string rawPreset = p->SavePresetToMemory();
+                        if (!rawPreset.empty()) {
+                            c.presetData = PresetManager::Base64Encode(rawPreset);
+                        } else {
+                            c.presetData = p->GetPresetData();
+                        }
                         c.windowTitle = p->GetWindowTitle();
                         c.bypass = p->IsBypassed();
                         c.autoload = p->IsAutoloadEnabled();
@@ -556,6 +598,73 @@ void RackTui::ProcessInput(int ch) {
                     RackAudioEngine::Instance().SetHeadroomDb(headroomOptions[modalSelectedIndex]);
                 }
                 currentModal = ModalType::None;
+            }
+            return;
+        } else if (currentModal == ModalType::LogViewer) {
+            auto logs = GetRecentLogs();
+            int maxScroll = (static_cast<int>(logs.size()) > 10) ? static_cast<int>(logs.size()) - 10 : 0;
+            if (ch == KEY_UP) {
+                if (logScrollOffset < maxScroll) logScrollOffset++;
+            } else if (ch == KEY_DOWN) {
+                if (logScrollOffset > 0) logScrollOffset--;
+            } else if (ch == KEY_PPAGE) { // Page up
+                logScrollOffset = (std::min)(maxScroll, logScrollOffset + 10);
+            } else if (ch == KEY_NPAGE) { // Page down
+                logScrollOffset = (std::max)(0, logScrollOffset - 10);
+            } else if (ch == KEY_HOME) {
+                logScrollOffset = maxScroll;
+            } else if (ch == KEY_END) {
+                logScrollOffset = 0;
+            } else if (ch == 'c' || ch == 'C') {
+                ClearLogs();
+                logScrollOffset = 0;
+            } else if (ch == 27 || ch == '`' || ch == '~' || ch == 10 || ch == 13) {
+                currentModal = ModalType::None;
+            }
+            return;
+        } else if (currentModal == ModalType::AddPluginPicker) {
+            if (ch == KEY_UP) {
+                if (modalSelectedIndex > 0) modalSelectedIndex--;
+            } else if (ch == KEY_DOWN) {
+                if (modalSelectedIndex + 1 < static_cast<int>(cachedInstalledPlugins.size())) modalSelectedIndex++;
+            } else if (ch == 10 || ch == 13) { // Enter to add
+                if (modalSelectedIndex >= 0 && modalSelectedIndex < static_cast<int>(cachedInstalledPlugins.size())) {
+                    const auto& pluginInfo = cachedInstalledPlugins[modalSelectedIndex];
+                    auto* chain = RackAudioEngine::Instance().GetVstChain();
+                    if (chain) {
+                        size_t insertIdx = (std::numeric_limits<size_t>::max)();
+                        if (selectedRowIndex >= 1 && selectedRowIndex < static_cast<int>(cachedDisplayRows.size())) {
+                            const auto& curRow = cachedDisplayRows[selectedRowIndex];
+                            if (curRow.type == RackDisplayRow::Plugin) {
+                                insertIdx = curRow.pluginIndex + 1;
+                            }
+                        }
+                        chain->AddPlugin(pluginInfo.path, pluginInfo.name, insertIdx);
+                        BuildDisplayRows();
+                    }
+                }
+                currentModal = ModalType::None;
+            }
+            return;
+        } else if (currentModal == ModalType::ConfirmDeletePrompt) {
+            if (ch == 'y' || ch == 'Y' || ch == 10 || ch == 13) {
+                if (confirmAction == ConfirmAction::DeletePreset) {
+                    PresetManager::Instance().DeletePreset(confirmTargetPath);
+                } else if (confirmAction == ConfirmAction::RemovePlugin) {
+                    auto* chain = RackAudioEngine::Instance().GetVstChain();
+                    if (chain) {
+                        chain->RemovePlugin(confirmTargetPluginIndex);
+                        BuildDisplayRows();
+                        if (selectedRowIndex >= static_cast<int>(cachedDisplayRows.size()) && selectedRowIndex > 1) {
+                            selectedRowIndex--;
+                        }
+                    }
+                }
+                currentModal = ModalType::None;
+                confirmAction = ConfirmAction::None;
+            } else if (ch == 'n' || ch == 'N' || ch == 27) {
+                currentModal = ModalType::None;
+                confirmAction = ConfirmAction::None;
             }
             return;
         }
@@ -617,6 +726,48 @@ void RackTui::ProcessInput(int ch) {
     } else if (ch == 's' || ch == 'S') {
         currentModal = ModalType::Settings;
         modalSelectedIndex = 0;
+    } else if (ch == '`' || ch == '~') { // Backtick like musikcube console
+        currentModal = ModalType::LogViewer;
+        logScrollOffset = 0;
+    } else if (ch == 'a' || ch == 'A') {
+        cachedInstalledPlugins = PresetManager::Instance().ScanInstalledPlugins();
+        currentModal = ModalType::AddPluginPicker;
+        modalSelectedIndex = 0;
+    } else if (ch == 'x' || ch == 'X' || ch == KEY_DC) { // Remove highlighted plugin
+        if (selectedRowIndex >= 1 && selectedRowIndex < static_cast<int>(cachedDisplayRows.size())) {
+            const auto& row = cachedDisplayRows[selectedRowIndex];
+            if (row.type == RackDisplayRow::Plugin && chain) {
+                auto* p = chain->GetPlugin(row.pluginIndex);
+                if (p) {
+                    confirmAction = ConfirmAction::RemovePlugin;
+                    confirmTargetName = p->GetWindowTitle();
+                    confirmTargetPluginIndex = row.pluginIndex;
+                    currentModal = ModalType::ConfirmDeletePrompt;
+                }
+            }
+        }
+    } else if (ch == 'w' || ch == 'W') { // Save plugin preset state
+        if (selectedRowIndex >= 1 && selectedRowIndex < static_cast<int>(cachedDisplayRows.size())) {
+            const auto& row = cachedDisplayRows[selectedRowIndex];
+            if (row.type == RackDisplayRow::Plugin && chain) {
+                auto* p = chain->GetPlugin(row.pluginIndex);
+                if (p) {
+                    std::string pPath = p->GetPresetPath();
+                    if (!pPath.empty()) {
+                        p->SavePreset(pPath);
+                    } else {
+                        // Quick save directly into presets dir as <name>.vstpreset
+                        std::string safeName = p->GetWindowTitle();
+                        for (auto& c : safeName) if (c == ' ' || c == ':' || c == '/' || c == '\\') c = '_';
+                        std::string dir = PresetManager::Instance().GetDefaultPresetPath();
+                        std::filesystem::path pDir = std::filesystem::path(dir).parent_path();
+                        std::string target = (pDir / (safeName + ".vstpreset")).string();
+                        p->SavePreset(target);
+                        p->SetPresetPath(target);
+                    }
+                }
+            }
+        }
     } else if (ch == 'r' || ch == 'R') {
         if (chain) chain->ResetAllMaxPeaks();
     }
@@ -1039,12 +1190,16 @@ void RackTui::DrawHotkeyBar(int curY, int width) {
         if (isPlugin) {
             items.push_back({ "Space", "bypass", ' ' });
             items.push_back({ "Enter", "gui", 10 });
+            items.push_back({ "w", "save preset", 'w' });
+            items.push_back({ "x", "remove", 'x' });
         } else if (isStage) {
             items.push_back({ "Space", "toggle", ' ' });
             items.push_back({ "Enter", "configure", 10 });
         }
+        items.push_back({ "a", "add plugin", 'a' });
         items.push_back({ "+ / -", "reorder", '+' });
         items.push_back({ "p", "presets", 'p' });
+        items.push_back({ "`", "logs", '`' });
         items.push_back({ "s", "settings", 's' });
         items.push_back({ "r", "reset peak", 'r' });
         items.push_back({ "^Q", "quit", 17 });
@@ -1059,8 +1214,28 @@ void RackTui::DrawHotkeyBar(int curY, int width) {
         items = {
             { "Up/Down", "navigate", KEY_UP },
             { "Enter", "load", 10 },
-            { "s", "save", 's' },
+            { "s", "save new", 's' },
+            { "u", "update", 'u' },
+            { "d", "delete", 'd' },
             { "Esc", "close", 27 }
+        };
+    } else if (currentModal == ModalType::LogViewer) {
+        items = {
+            { "Up/Down", "scroll", KEY_UP },
+            { "PgUp/Dn", "page", KEY_PPAGE },
+            { "c", "clear", 'c' },
+            { "Esc / `", "close", 27 }
+        };
+    } else if (currentModal == ModalType::AddPluginPicker) {
+        items = {
+            { "Up/Down", "navigate", KEY_UP },
+            { "Enter", "add to chain", 10 },
+            { "Esc", "cancel", 27 }
+        };
+    } else if (currentModal == ModalType::ConfirmDeletePrompt) {
+        items = {
+            { "y", "confirm", 'y' },
+            { "n / Esc", "cancel", 27 }
         };
     } else if (currentModal == ModalType::DevicePicker) {
         items = {
@@ -1134,7 +1309,7 @@ void RackTui::RenderPresetModal(int width, int height) {
         }
     }
 
-    DrawBox(stdscr, startY, startX, modalH, modalW, "select preset ([s] save current)", ColorRole::BorderActive);
+    DrawBox(stdscr, startY, startX, modalH, modalW, "Presets ([Enter] load | [s] save new | [u] update | [d] delete)", ColorRole::BorderActive);
 
     for (size_t i = 0; i < presets.size() && (static_cast<int>(i) < modalH - 4); ++i) {
         int rY = startY + 2 + static_cast<int>(i);
@@ -1467,6 +1642,168 @@ void RackTui::RenderHeadroomModal(int width, int height) {
     }
 }
 
+void RackTui::RenderLogViewerModal(int width, int height) {
+    activeModalRowRegions.clear();
+
+    int modalW = (std::min)(width - 4, 120);
+    int modalH = (std::min)(height - 4, 30);
+    if (modalH < 8) modalH = 8;
+    int startX = (width - modalW) / 2;
+    int startY = (height - modalH) / 2;
+
+    modalBoxStartX = startX;
+    modalBoxStartY = startY;
+    modalBoxW = modalW;
+    modalBoxH = modalH;
+
+    for (int y = startY + 1; y < startY + modalH - 1; ++y) {
+        for (int x = startX + 1; x < startX + modalW - 1; ++x) {
+            mvwaddch(stdscr, y, x, ' ');
+        }
+    }
+
+    DrawBox(stdscr, startY, startX, modalH, modalW, "Console / Logs ([PgUp/PgDn] scroll | [c] clear | [Esc] close)", ColorRole::BorderActive);
+
+    auto logs = GetRecentLogs();
+    int visibleRows = modalH - 3;
+    if (visibleRows <= 0) return;
+
+    int totalLogs = static_cast<int>(logs.size());
+    int maxScroll = (totalLogs > visibleRows) ? (totalLogs - visibleRows) : 0;
+    if (logScrollOffset > maxScroll) logScrollOffset = maxScroll;
+
+    int startIndex = totalLogs - visibleRows - logScrollOffset;
+    if (startIndex < 0) startIndex = 0;
+
+    int rY = startY + 1;
+    for (int i = startIndex; i < totalLogs && (rY < startY + modalH - 2); ++i, ++rY) {
+        const auto& entry = logs[i];
+        ColorRole role = ColorRole::TextNormal;
+        if (entry.level.find("ERR") != std::string::npos) {
+            role = ColorRole::MeterClipISP;
+        } else if (entry.level.find("WARN") != std::string::npos) {
+            role = ColorRole::StatusWarning;
+        } else if (entry.level.find("DBG") != std::string::npos) {
+            role = ColorRole::TextDim;
+        }
+
+        ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextDim);
+        mvwprintw(stdscr, rY, startX + 2, "[%s] ", entry.timestamp.c_str());
+        ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextDim);
+
+        ThemeEngine::Instance().ApplyAttr(stdscr, role);
+        wprintw(stdscr, "%s ", entry.level.c_str());
+        ThemeEngine::Instance().RemoveAttr(stdscr, role);
+
+        ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextNormal);
+        int availableSpace = modalW - 22;
+        std::string msg = entry.message;
+        if (static_cast<int>(msg.length()) > availableSpace) {
+            msg = msg.substr(0, (std::max)(0, availableSpace - 3)) + "...";
+        }
+        wprintw(stdscr, "%s", msg.c_str());
+        ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextNormal);
+    }
+}
+
+void RackTui::RenderAddPluginModal(int width, int height) {
+    activeModalRowRegions.clear();
+
+    int modalW = (std::min)(width - 6, 80);
+    int modalH = (std::min)(height - 6, 20);
+    int startX = (width - modalW) / 2;
+    int startY = (height - modalH) / 2;
+
+    modalBoxStartX = startX;
+    modalBoxStartY = startY;
+    modalBoxW = modalW;
+    modalBoxH = modalH;
+
+    for (int y = startY + 1; y < startY + modalH - 1; ++y) {
+        for (int x = startX + 1; x < startX + modalW - 1; ++x) {
+            mvwaddch(stdscr, y, x, ' ');
+        }
+    }
+
+    DrawBox(stdscr, startY, startX, modalH, modalW, "Add Installed VST3 Plugin ([Enter] select | [Esc] cancel)", ColorRole::BorderActive);
+
+    if (cachedInstalledPlugins.empty()) {
+        ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextDim);
+        mvwprintw(stdscr, startY + 3, startX + 4, "No VST3 plugins found in Common Files\\VST3");
+        ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextDim);
+        return;
+    }
+
+    int visibleRows = modalH - 4;
+    int scrollOffset = 0;
+    if (modalSelectedIndex >= visibleRows) {
+        scrollOffset = modalSelectedIndex - visibleRows + 1;
+    }
+
+    for (int i = 0; i < visibleRows && (i + scrollOffset < static_cast<int>(cachedInstalledPlugins.size())); ++i) {
+        int idx = i + scrollOffset;
+        int rY = startY + 2 + i;
+        bool isSel = (idx == modalSelectedIndex);
+        activeModalRowRegions.push_back({ rY, idx });
+
+        std::string name = cachedInstalledPlugins[idx].name;
+        if (static_cast<int>(name.length()) > modalW - 10) {
+            name = name.substr(0, modalW - 13) + "...";
+        }
+
+        if (isSel) {
+            ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextHighlight);
+            mvwprintw(stdscr, rY, startX + 3, "> %-*s", modalW - 8, name.c_str());
+            ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextHighlight);
+        } else {
+            ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextNormal);
+            mvwprintw(stdscr, rY, startX + 3, "  %-*s", modalW - 8, name.c_str());
+            ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextNormal);
+        }
+    }
+}
+
+void RackTui::RenderConfirmDeleteModal(int width, int height) {
+    activeModalRowRegions.clear();
+
+    int modalW = 54;
+    int modalH = 7;
+    int startX = (width - modalW) / 2;
+    int startY = (height - modalH) / 2;
+
+    modalBoxStartX = startX;
+    modalBoxStartY = startY;
+    modalBoxW = modalW;
+    modalBoxH = modalH;
+
+    for (int y = startY + 1; y < startY + modalH - 1; ++y) {
+        for (int x = startX + 1; x < startX + modalW - 1; ++x) {
+            mvwaddch(stdscr, y, x, ' ');
+        }
+    }
+
+    std::string title = (confirmAction == ConfirmAction::DeletePreset) ? "Delete Preset?" : "Remove Plugin?";
+    DrawBox(stdscr, startY, startX, modalH, modalW, title, ColorRole::BorderActive);
+
+    std::string prompt;
+    if (confirmAction == ConfirmAction::DeletePreset) {
+        prompt = "Delete preset '" + confirmTargetName + "'?";
+    } else {
+        prompt = "Remove '" + confirmTargetName + "' from chain?";
+    }
+    if (static_cast<int>(prompt.length()) > modalW - 6) {
+        prompt = prompt.substr(0, modalW - 9) + "...";
+    }
+
+    ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextNormal);
+    mvwprintw(stdscr, startY + 2, startX + 4, "%s", prompt.c_str());
+    ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextNormal);
+
+    ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextDim);
+    mvwprintw(stdscr, startY + 4, startX + 4, "Are you sure? [y] Yes   [n / Esc] Cancel");
+    ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextDim);
+}
+
 void RackTui::Render() {
     int w = 0, h = 0;
     getmaxyx(stdscr, h, w);
@@ -1496,6 +1833,12 @@ void RackTui::Render() {
         RenderSoxrModal(w, h);
     } else if (currentModal == ModalType::HeadroomPicker) {
         RenderHeadroomModal(w, h);
+    } else if (currentModal == ModalType::LogViewer) {
+        RenderLogViewerModal(w, h);
+    } else if (currentModal == ModalType::AddPluginPicker) {
+        RenderAddPluginModal(w, h);
+    } else if (currentModal == ModalType::ConfirmDeletePrompt) {
+        RenderConfirmDeleteModal(w, h);
     }
 
     wnoutrefresh(stdscr);

@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 #include <atomic>
+#include <filesystem>
 
 enum class ModalType {
     None,
@@ -25,7 +26,10 @@ enum class ModalType {
     DevicePicker,
     SavePresetPrompt,
     SoxrPicker,
-    HeadroomPicker
+    HeadroomPicker,
+    LogViewer,
+    AddPluginPicker,
+    ConfirmDeletePrompt
 };
 
 struct RackDisplayRow {
@@ -73,6 +77,9 @@ private:
     void RenderSavePresetModal(int width, int height);
     void RenderSoxrModal(int width, int height);
     void RenderHeadroomModal(int width, int height);
+    void RenderLogViewerModal(int width, int height);
+    void RenderAddPluginModal(int width, int height);
+    void RenderConfirmDeleteModal(int width, int height);
 
     void DrawBox(WINDOW* win, int startY, int startX, int h, int w, const std::string& title, ColorRole borderRole);
 
@@ -87,6 +94,18 @@ private:
     ModalType currentModal = ModalType::None;
     int modalSelectedIndex = 0;
     std::string textInputBuffer;
+
+    // Log viewer scroll state
+    int logScrollOffset = 0;
+
+    // Add plugin picker data cache
+    std::vector<InstalledPluginInfo> cachedInstalledPlugins;
+
+    // Confirm prompt state
+    enum class ConfirmAction { None, DeletePreset, RemovePlugin } confirmAction = ConfirmAction::None;
+    std::string confirmTargetName;
+    std::string confirmTargetPath;
+    size_t confirmTargetPluginIndex = 0;
 
     std::vector<RackDisplayRow> cachedDisplayRows;
     std::vector<ClickableRegion> activeHotkeyRegions;

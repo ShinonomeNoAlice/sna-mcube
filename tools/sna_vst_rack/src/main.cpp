@@ -84,6 +84,7 @@ int real_main(int argc, char* argv[]) {
             std::cout << "sna-vst-rack version 1.0.0 (x64)\n";
             return 0;
         } else if (arg == "--test") {
+            CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             std::cout << "[TEST] Running sna-vst-rack subsystem self-tests...\n";
 
             // 1. PresetManager test
@@ -179,14 +180,14 @@ int real_main(int argc, char* argv[]) {
                           << RackAudioEngine::Instance().GetDacDeviceName() << " ("
                           << RackAudioEngine::Instance().GetDacSampleRate() << " Hz, "
                           << RackAudioEngine::Instance().GetDacFormatName() << ", "
-                          << RackAudioEngine::Instance().GetDacBufferMs() << " ms buffer)\n";
+                          << RackAudioEngine::Instance().GetDacBufferMs() << " ms buffer)\n" << std::flush;
 
                 // 6. Test dynamic device switching and buffer size reconfiguration
                 auto devList = RackAudioEngine::Instance().GetAvailableOutputDevices();
-                std::cout << "[TEST] Available audio output devices: " << devList.size() << "\n";
+                std::cout << "[TEST] Available audio output devices: " << devList.size() << "\n" << std::flush;
                 if (!devList.empty()) {
                     for (const auto& d : devList) {
-                        std::cout << "  - " << d.name << " (" << d.id << ")\n";
+                        std::cout << "  - " << d.name << " (" << d.id << ")\n" << std::flush;
                     }
                     std::string origId = RackAudioEngine::Instance().GetCurrentDeviceId();
                     double origBuf = RackAudioEngine::Instance().GetDacBufferMs();
@@ -197,19 +198,57 @@ int real_main(int argc, char* argv[]) {
                     }
 
                     RackAudioEngine::Instance().SetDacDeviceId(testDev);
-                    std::cout << "[TEST] Dynamically switched device to: " << RackAudioEngine::Instance().GetDacDeviceName() << "\n";
+                    std::cout << "[TEST] Dynamically switched device to: " << RackAudioEngine::Instance().GetDacDeviceName() << "\n" << std::flush;
 
                     RackAudioEngine::Instance().SetDacBufferMs(10.0);
-                    std::cout << "[TEST] Reconfigured buffer to: " << RackAudioEngine::Instance().GetDacBufferMs() << " ms\n";
+                    std::cout << "[TEST] Reconfigured buffer to: " << RackAudioEngine::Instance().GetDacBufferMs() << " ms\n" << std::flush;
 
                     if (!origId.empty()) {
                         RackAudioEngine::Instance().SetDacDeviceId(origId);
                     }
                     RackAudioEngine::Instance().SetDacBufferMs(origBuf);
-                    std::cout << "[TEST] Restored active DAC device to: " << RackAudioEngine::Instance().GetDacDeviceName() << "\n";
+                    std::cout << "[TEST] Restored active DAC device to: " << RackAudioEngine::Instance().GetDacDeviceName() << "\n" << std::flush;
                 }
 
                 RackAudioEngine::Instance().Stop();
+            }
+
+            // 7. Test in-memory circular log buffer
+            {
+                ClearLogs();
+                LogInfo("Test info message");
+                LogWarning("Test warning message");
+                LogError("Test error message");
+                auto logs = GetRecentLogs();
+                if (logs.size() < 3) {
+                    std::cerr << "[FAIL] Circular log buffer did not record messages (size=" << logs.size() << ")\n";
+                    return 8;
+                }
+                std::cout << "[TEST] Circular in-memory log buffer verified (" << logs.size() << " entries recorded)\n";
+            }
+
+            // 8. Test Base64 encode / decode for embedded vstpreset
+            {
+                std::string testBinary = "\x00\x01\x02\xFF\xFE\xFDHelloVST3BinaryBlob\x00";
+                std::string b64 = PresetManager::Base64Encode(testBinary);
+                std::string decoded = PresetManager::Base64Decode(b64);
+                if (decoded != testBinary) {
+                    std::cerr << "[FAIL] Base64 encode/decode mismatch!\n";
+                    return 9;
+                }
+                std::cout << "[TEST] Base64 embedded preset serialization verified (encoded length=" << b64.length() << ")\n";
+            }
+
+            // 9. Test VST3 scanner
+            {
+                auto found = PresetManager::Instance().ScanInstalledPlugins();
+                std::cout << "[TEST] VST3 scanner found " << found.size() << " installed plugins on system:\n";
+                for (size_t i = 0; i < (std::min)(found.size(), size_t(5)); ++i) {
+                    std::cout << "  - " << found[i].name << " -> " << found[i].path << "\n";
+                }
+                if (found.size() > 5) {
+                    std::cout << "  ... and " << (found.size() - 5) << " more.\n";
+                }
             }
 
             std::cout << "[TEST] All automated self-tests PASSED successfully!\n" << std::flush;

@@ -7,6 +7,7 @@
 struct PluginPresetConfig {
     std::string path;
     std::string presetPath;
+    std::string presetData; // Base64-encoded .vstpreset binary blob embedded in TOML
     std::string windowTitle;
     bool bypass = false;
     bool autoload = true;
@@ -20,6 +21,11 @@ struct RackPreset {
     std::vector<PluginPresetConfig> plugins;
     int preOversamplingCount = 0; // Number of leading plugins running at input sample rate before SoXR
     int preHeadroomCount = -1;    // Index after which headroom is applied (-1 = before all post-oversampling plugins, or after N plugins)
+};
+
+struct InstalledPluginInfo {
+    std::string name;
+    std::string path;
 };
 
 struct PluginRuntimeState {
@@ -54,6 +60,13 @@ public:
     void Initialize();
     RackPreset LoadPreset(const std::string& path);
     bool SaveCurrentAsPreset(const std::string& name, const std::vector<PluginPresetConfig>& plugins, int preOversamplingCount = 0, int preHeadroomCount = -1);
+    bool OverwritePreset(const std::string& filePath, const std::string& name, const std::vector<PluginPresetConfig>& plugins, int preOversamplingCount = 0, int preHeadroomCount = -1);
+    bool DeletePreset(const std::string& filePath);
+
+    std::vector<InstalledPluginInfo> ScanInstalledPlugins();
+
+    static std::string Base64Encode(const std::string& in);
+    static std::string Base64Decode(const std::string& in);
 
     void LoadSessionState();
     void SaveSessionState();

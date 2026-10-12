@@ -158,6 +158,45 @@ void PresetManager::SaveSessionState() {
     }
 }
 
+static const std::string kB64Chars =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    "abcdefghijklmnopqrstuvwxyz"
+    "0123456789+/";
+
+std::string PresetManager::Base64Encode(const std::string& in) {
+    std::string out;
+    int val = 0, valb = -6;
+    for (unsigned char c : in) {
+        val = (val << 8) + c;
+        valb += 8;
+        while (valb >= 0) {
+            out.push_back(kB64Chars[(val >> valb) & 0x3F]);
+            valb -= 6;
+        }
+    }
+    if (valb > -6) out.push_back(kB64Chars[((val << 8) >> (valb + 8)) & 0x3F]);
+    while (out.size() % 4) out.push_back('=');
+    return out;
+}
+
+std::string PresetManager::Base64Decode(const std::string& in) {
+    std::string out;
+    std::vector<int> T(256, -1);
+    for (int i = 0; i < 64; i++) T[kB64Chars[i]] = i;
+
+    int val = 0, valb = -8;
+    for (unsigned char c : in) {
+        if (T[c] == -1) break;
+        val = (val << 6) + T[c];
+        valb += 6;
+        if (valb >= 0) {
+            out.push_back(char((val >> valb) & 0xFF));
+            valb -= 8;
+        }
+    }
+    return out;
+}
+
 RackPreset PresetManager::LoadPreset(const std::string& path) {
     RackPreset preset;
     preset.filePath = path;
@@ -182,6 +221,7 @@ RackPreset PresetManager::LoadPreset(const std::string& path) {
                 PluginPresetConfig p;
                 p.path = (*tbl)["path"].value_or("");
                 p.presetPath = (*tbl)["preset"].value_or("");
+                p.presetData = (*tbl)["preset_data"].value_or("");
                 p.windowTitle = (*tbl)["window_title"].value_or("");
                 p.autoload = (*tbl)["autoload"].value_or(true);
                 p.bypass = (*tbl)["bypass"].value_or(false);
@@ -208,17 +248,7 @@ RackPreset PresetManager::LoadPreset(const std::string& path) {
     return preset;
 }
 
-bool PresetManager::SaveCurrentAsPreset(const std::string& name, const std::vector<PluginPresetConfig>& plugins, int preOversamplingCount, int preHeadroomCount) {
-    std::string safeName = name;
-    if (safeName.empty()) safeName = "preset_custom";
-    if (safeName.find(".toml") == std::string::npos) {
-        safeName += ".toml";
-    }
-
-    fs::path targetDir = GetPresetsDirPath();
-    fs::create_directories(targetDir);
-    fs::path targetPath = targetDir / safeName;
-
+static bool WritePresetFile(const std::string& targetPath, const std::string& name, const std::vector<PluginPresetConfig>& plugins, int preOversamplingCount, int preHeadroomCount) {
     try {
         std::ofstream file(targetPath);
         if (!file.is_open()) return false;
@@ -237,20 +267,122 @@ bool PresetManager::SaveCurrentAsPreset(const std::string& name, const std::vect
             if (!p.presetPath.empty()) {
                 file << "preset = '" << p.presetPath << "'\n";
             }
+            if (!p.presetData.empty()) {
+                file << "preset_data = '''\n" << p.presetData << "\n'''\n";
+            }
             if (!p.windowTitle.empty()) {
                 file << "window_title = '" << p.windowTitle << "'\n";
             }
             file << "show_ui = " << (p.showUi ? "true" : "false") << "\n\n";
         }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
 
+bool PresetManager::SaveCurrentAsPreset(const std::string& name, const std::vector<PluginPresetConfig>& plugins, int preOversamplingCount, int preHeadroomCount) {
+    std::string safeName = name;
+    if (safeName.empty()) safeName = "preset_custom";
+    if (safeName.find(".toml") == std::string::npos) {
+        safeName += ".toml";
+    }
+
+    fs::path targetDir = GetPresetsDirPath();
+    fs::create_directories(targetDir);
+    fs::path targetPath = targetDir / safeName;
+
+    if (WritePresetFile(targetPath.string(), name, plugins, preOversamplingCount, preHeadroomCount)) {
         sessionState.lastPresetPath = targetPath.string();
         sessionState.preOversamplingCount = preOversamplingCount;
         sessionState.preHeadroomCount = preHeadroomCount;
         SaveSessionState();
         return true;
-    } catch (...) {
-        return false;
     }
+    return false;
+}
+
+bool PresetManager::OverwritePreset(const std::string& filePath, const std::string& name, const std::vector<PluginPresetConfig>& plugins, int preOversamplingCount, int preHeadroomCount) {
+    if (filePath.empty()) return false;
+    std::string finalName = name;
+    if (finalName.empty()) {
+        finalName = fs::path(filePath).stem().string();
+    }
+    if (WritePresetFile(filePath, finalName, plugins, preOversamplingCount, preHeadroomCount)) {
+        sessionState.lastPresetPath = filePath;
+        sessionState.preOversamplingCount = preOversamplingCount;
+        sessionState.preHeadroomCount = preHeadroomCount;
+        SaveSessionState();
+        return true;
+    }
+    return false;
+}
+
+bool PresetManager::DeletePreset(const std::string& filePath) {
+    if (filePath.empty() || !fs::exists(filePath)) return false;
+    std::error_code ec;
+    bool res = fs::remove(filePath, ec);
+    if (res && sessionState.lastPresetPath == filePath) {
+        sessionState.lastPresetPath = GetDefaultPresetPath();
+        SaveSessionState();
+    }
+    return res;
+}
+
+std::vector<InstalledPluginInfo> PresetManager::ScanInstalledPlugins() {
+    std::vector<InstalledPluginInfo> found;
+    std::vector<fs::path> searchDirs;
+
+    // 1. Program Files\Common Files\VST3
+    char* progFiles = nullptr;
+    size_t len = 0;
+    if (_dupenv_s(&progFiles, &len, "ProgramFiles") == 0 && progFiles != nullptr) {
+        searchDirs.push_back(fs::path(progFiles) / "Common Files" / "VST3");
+        free(progFiles);
+    }
+    // 2. LocalAppData\Programs\Common\VST3
+    char* localApp = nullptr;
+    if (_dupenv_s(&localApp, &len, "LOCALAPPDATA") == 0 && localApp != nullptr) {
+        searchDirs.push_back(fs::path(localApp) / "Programs" / "Common" / "VST3");
+        free(localApp);
+    }
+
+    std::vector<std::string> seenPaths;
+    for (const auto& baseDir : searchDirs) {
+        std::error_code ec;
+        if (!fs::exists(baseDir, ec) || !fs::is_directory(baseDir, ec)) continue;
+
+        for (const auto& entry : fs::recursive_directory_iterator(baseDir, fs::directory_options::skip_permission_denied, ec)) {
+            if (ec) break;
+            const auto& p = entry.path();
+            if (entry.is_regular_file(ec) && p.extension() == ".vst3") {
+                std::string fullStr = p.string();
+                if (std::find(seenPaths.begin(), seenPaths.end(), fullStr) == seenPaths.end()) {
+                    seenPaths.push_back(fullStr);
+                    found.push_back({ p.stem().string(), fullStr });
+                }
+            } else if (entry.is_directory(ec) && p.extension() == ".vst3") {
+                // Bundle style VST3 directory (e.g. Plugin.vst3/Contents/x86_64-win/Plugin.vst3)
+                fs::path dllPath = p / "Contents" / "x86_64-win" / (p.stem().string() + ".vst3");
+                std::string targetStr;
+                if (fs::exists(dllPath, ec)) {
+                    targetStr = dllPath.string();
+                } else {
+                    targetStr = p.string();
+                }
+                if (std::find(seenPaths.begin(), seenPaths.end(), targetStr) == seenPaths.end()) {
+                    seenPaths.push_back(targetStr);
+                    found.push_back({ p.stem().string(), targetStr });
+                }
+            }
+        }
+    }
+
+    std::sort(found.begin(), found.end(), [](const InstalledPluginInfo& a, const InstalledPluginInfo& b) {
+        return a.name < b.name;
+    });
+
+    return found;
 }
 
 void PresetManager::UpdatePluginWindowState(const std::string& path, int x, int y, int w, int h, bool showUi) {
