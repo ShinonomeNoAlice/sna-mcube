@@ -828,7 +828,12 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
     ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextDim);
 
     // Keep cachedDisplayRows up to date
-    if (cachedDisplayRows.empty()) {
+    size_t pluginCountInChain = chain ? chain->GetPluginCount() : 0;
+    size_t pluginsInRows = 0;
+    for (const auto& r : cachedDisplayRows) {
+        if (r.type == RackDisplayRow::Plugin) pluginsInRows++;
+    }
+    if (cachedDisplayRows.empty() || pluginsInRows != pluginCountInChain) {
         BuildDisplayRows();
     }
 
