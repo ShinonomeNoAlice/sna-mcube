@@ -62,6 +62,12 @@ public:
     std::string GetSoxrQuality() const { return soxrQuality; }
     void SetSoxrQuality(const std::string& quality);
 
+    int GetPreOversamplingCount() const { return preOversamplingCount; }
+    void SetPreOversamplingCount(int count);
+
+    int GetPreHeadroomCount() const { return preHeadroomCount; }
+    void SetPreHeadroomCount(int count);
+
     uint32_t GetInputSampleRate() const { return currentInputRate; }
     uint32_t GetInputChannels() const { return currentInputChannels; }
     sna::ipc::TransportState GetTransportState() const;
@@ -125,6 +131,8 @@ private:
     double configuredHeadroomDb = 0.0;
     float headroomMultiplier = 1.0f;
     std::string soxrQuality = "Very High";
+    int preOversamplingCount = 0;
+    int preHeadroomCount = -1;
 
     uint32_t currentInputRate = 44100;
     uint32_t currentInputChannels = 2;

@@ -99,6 +99,8 @@ void PresetManager::LoadSessionState() {
         if (j.contains("headroom_db")) sessionState.headroomDb = j["headroom_db"].get<double>();
         if (j.contains("soxr_quality")) sessionState.soxrQuality = j["soxr_quality"].get<std::string>();
         if (j.contains("vst_block_size")) sessionState.vstBlockSize = j["vst_block_size"].get<int>();
+        if (j.contains("pre_oversampling_count")) sessionState.preOversamplingCount = j["pre_oversampling_count"].get<int>();
+        if (j.contains("pre_headroom_count")) sessionState.preHeadroomCount = j["pre_headroom_count"].get<int>();
 
         if (j.contains("plugins") && j["plugins"].is_object()) {
             for (auto& [key, val] : j["plugins"].items()) {
@@ -131,6 +133,8 @@ void PresetManager::SaveSessionState() {
         j["headroom_db"] = sessionState.headroomDb;
         j["soxr_quality"] = sessionState.soxrQuality;
         j["vst_block_size"] = sessionState.vstBlockSize;
+        j["pre_oversampling_count"] = sessionState.preOversamplingCount;
+        j["pre_headroom_count"] = sessionState.preHeadroomCount;
 
         json pluginsObj = json::object();
         for (const auto& [key, st] : sessionState.pluginStates) {
@@ -166,6 +170,8 @@ RackPreset PresetManager::LoadPreset(const std::string& path) {
         auto tomlData = toml::parse_file(path);
         preset.name = tomlData["name"].value_or(fs::path(path).stem().string());
         preset.description = tomlData["description"].value_or("");
+        preset.preOversamplingCount = static_cast<int>(tomlData["pre_oversampling_count"].value_or(0));
+        preset.preHeadroomCount = static_cast<int>(tomlData["pre_headroom_count"].value_or(-1));
 
         auto chainArray = tomlData["chain"].as_array();
         if (chainArray) {
@@ -202,7 +208,7 @@ RackPreset PresetManager::LoadPreset(const std::string& path) {
     return preset;
 }
 
-bool PresetManager::SaveCurrentAsPreset(const std::string& name, const std::vector<PluginPresetConfig>& plugins) {
+bool PresetManager::SaveCurrentAsPreset(const std::string& name, const std::vector<PluginPresetConfig>& plugins, int preOversamplingCount, int preHeadroomCount) {
     std::string safeName = name;
     if (safeName.empty()) safeName = "preset_custom";
     if (safeName.find(".toml") == std::string::npos) {
@@ -219,7 +225,9 @@ bool PresetManager::SaveCurrentAsPreset(const std::string& name, const std::vect
 
         file << "# sna-vst-rack Preset File\n";
         file << "name = \"" << name << "\"\n";
-        file << "description = \"User saved preset\"\n\n";
+        file << "description = \"User saved preset\"\n";
+        file << "pre_oversampling_count = " << preOversamplingCount << "\n";
+        file << "pre_headroom_count = " << preHeadroomCount << "\n\n";
 
         for (const auto& p : plugins) {
             file << "[[chain]]\n";
@@ -236,6 +244,8 @@ bool PresetManager::SaveCurrentAsPreset(const std::string& name, const std::vect
         }
 
         sessionState.lastPresetPath = targetPath.string();
+        sessionState.preOversamplingCount = preOversamplingCount;
+        sessionState.preHeadroomCount = preHeadroomCount;
         SaveSessionState();
         return true;
     } catch (...) {

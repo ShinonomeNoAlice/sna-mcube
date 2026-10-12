@@ -518,6 +518,8 @@ bool RackAudioEngine::Start() {
     configuredHeadroomDb = session.headroomDb;
     headroomMultiplier = static_cast<float>(std::pow(10.0, configuredHeadroomDb / 20.0));
     soxrQuality = session.soxrQuality;
+    preOversamplingCount = session.preOversamplingCount;
+    preHeadroomCount = session.preHeadroomCount;
 
     if (!InitWasapiDac()) {
         if (!selectedDeviceId.empty()) {
@@ -536,7 +538,21 @@ bool RackAudioEngine::Start() {
     std::string presetPath = PresetManager::Instance().GetDefaultPresetPath();
     if (!presetPath.empty()) {
         auto preset = PresetManager::Instance().LoadPreset(presetPath);
+        preOversamplingCount = preset.preOversamplingCount;
+        preHeadroomCount = preset.preHeadroomCount;
         vstChain->LoadPreset(preset);
+
+        uint32_t inRate = (shmHeader && shmHeader->inputSampleRate > 0) ? shmHeader->inputSampleRate : 44100;
+        int bs = session.vstBlockSize;
+        if (bs <= 0) bs = 1024;
+        size_t total = vstChain->GetPluginCount();
+        size_t split = (std::min)(static_cast<size_t>(std::max(0, preOversamplingCount)), total);
+        if (split > 0) {
+            vstChain->SetSampleRateAndBlockSizeForRange(0, split, static_cast<double>(inRate), bs);
+        }
+        if (split < total) {
+            vstChain->SetSampleRateAndBlockSizeForRange(split, total, static_cast<double>(configuredDacRate), bs);
+        }
     }
 
     isRunning.store(true);
@@ -638,6 +654,31 @@ void RackAudioEngine::SetSoxrQuality(const std::string& quality) {
         soxr_delete(resampler);
         resampler = nullptr;
     }
+}
+
+void RackAudioEngine::SetPreOversamplingCount(int count) {
+    preOversamplingCount = count;
+    PresetManager::Instance().GetSessionState().preOversamplingCount = count;
+    PresetManager::Instance().SaveSessionState();
+    if (vstChain) {
+        uint32_t inRate = (shmHeader && shmHeader->inputSampleRate > 0) ? shmHeader->inputSampleRate : 44100;
+        int bs = PresetManager::Instance().GetSessionState().vstBlockSize;
+        if (bs <= 0) bs = 1024;
+        size_t total = vstChain->GetPluginCount();
+        size_t split = (std::min)(static_cast<size_t>(std::max(0, count)), total);
+        if (split > 0) {
+            vstChain->SetSampleRateAndBlockSizeForRange(0, split, static_cast<double>(inRate), bs);
+        }
+        if (split < total) {
+            vstChain->SetSampleRateAndBlockSizeForRange(split, total, static_cast<double>(configuredDacRate), bs);
+        }
+    }
+}
+
+void RackAudioEngine::SetPreHeadroomCount(int count) {
+    preHeadroomCount = count;
+    PresetManager::Instance().GetSessionState().preHeadroomCount = count;
+    PresetManager::Instance().SaveSessionState();
 }
 
 std::vector<DacDeviceInfo> RackAudioEngine::GetAvailableOutputDevices() {
@@ -1034,6 +1075,40 @@ bool RackAudioEngine::RenderNextBlock(UINT32 framesNeeded) {
                     }
                 }
                 if (hBufferNeeded) SetEvent(hBufferNeeded);
+
+                // For native rate, process all plugins with headroom inserted at preHeadroomCount
+                if (vstChain) {
+                    int bs = PresetManager::Instance().GetSessionState().vstBlockSize;
+                    if (bs <= 0) bs = 1024;
+                    size_t totalPlugins = vstChain->GetPluginCount();
+
+                    if (preHeadroomCount < 0) {
+                        // Default: Headroom applied after all plugins
+                        vstChain->ProcessRange(0, totalPlugins, targetPtr, static_cast<int>(missingFrames), 2, bs);
+                        if (headroomMultiplier < 0.999f) {
+                            for (size_t i = 0; i < missingFrames * 2; ++i) targetPtr[i] *= headroomMultiplier;
+                        }
+                    } else if (preHeadroomCount == 0) {
+                        // Headroom applied before all plugins
+                        if (headroomMultiplier < 0.999f) {
+                            for (size_t i = 0; i < missingFrames * 2; ++i) targetPtr[i] *= headroomMultiplier;
+                        }
+                        vstChain->ProcessRange(0, totalPlugins, targetPtr, static_cast<int>(missingFrames), 2, bs);
+                    } else {
+                        size_t splitHeadroom = (std::min)(static_cast<size_t>(preHeadroomCount), totalPlugins);
+                        vstChain->ProcessRange(0, splitHeadroom, targetPtr, static_cast<int>(missingFrames), 2, bs);
+                        if (headroomMultiplier < 0.999f) {
+                            for (size_t i = 0; i < missingFrames * 2; ++i) targetPtr[i] *= headroomMultiplier;
+                        }
+                        if (splitHeadroom < totalPlugins) {
+                            vstChain->ProcessRange(splitHeadroom, totalPlugins, targetPtr, static_cast<int>(missingFrames), 2, bs);
+                        }
+                    }
+                } else {
+                    if (headroomMultiplier < 0.999f) {
+                        for (size_t i = 0; i < missingFrames * 2; ++i) targetPtr[i] *= headroomMultiplier;
+                    }
+                }
             } else {
                 // Need SoXR streaming resampling up to 1536 kHz
                 if (!resampler || resamplerInRate != inRate || resamplerOutRate != configuredDacRate) {
@@ -1061,7 +1136,13 @@ bool RackAudioEngine::RenderNextBlock(UINT32 framesNeeded) {
                 }
 
                 if (resampler) {
-                    // While we don't have enough resampled output frames for the DAC, fetch input and resample
+                    int bs = PresetManager::Instance().GetSessionState().vstBlockSize;
+                    if (bs <= 0) bs = 1024;
+                    size_t totalPlugins = vstChain ? vstChain->GetPluginCount() : 0;
+                    size_t preOsCount = (std::min)(static_cast<size_t>(std::max(0, preOversamplingCount)), totalPlugins);
+
+                    // While we don't have enough resampled output frames for the DAC, fetch input,
+                    // run pre-oversampling VSTs on input frames, and resample
                     while (resampleOutputStaging.size() < missingFrames * 2 && 
                            shmHeader && (GetTransportState() == sna::ipc::TransportPlaying || !resampleInputStaging.empty())) {
                         
@@ -1081,6 +1162,11 @@ bool RackAudioEngine::RenderNextBlock(UINT32 framesNeeded) {
                             size_t actualRead = sna::ipc::ShmRead(shmHeader, resampleInputStaging.data() + oldInputSamples, inToRead);
                             resampleInputStaging.resize(oldInputSamples + actualRead * 2);
                             if (hBufferNeeded) SetEvent(hBufferNeeded);
+
+                            // Apply pre-oversampling VSTs [0, preOsCount) to the freshly read native input frames
+                            if (actualRead > 0 && preOsCount > 0 && vstChain) {
+                                vstChain->ProcessRange(0, preOsCount, resampleInputStaging.data() + oldInputSamples, static_cast<int>(actualRead), 2, bs);
+                            }
                         }
 
                         size_t inAvailFrames = resampleInputStaging.size() / 2;
@@ -1135,22 +1221,39 @@ bool RackAudioEngine::RenderNextBlock(UINT32 framesNeeded) {
                         }
                     }
                     if (hBufferNeeded) SetEvent(hBufferNeeded);
+
+                    // Post-oversampling VSTs [preOsCount, totalPlugins) and Headroom Attenuation
+                    if (vstChain && preOsCount < totalPlugins) {
+                        if (preHeadroomCount < 0) {
+                            // Default: Headroom applied after all plugins
+                            vstChain->ProcessRange(preOsCount, totalPlugins, targetPtr, static_cast<int>(missingFrames), 2, bs);
+                            if (headroomMultiplier < 0.999f) {
+                                for (size_t i = 0; i < missingFrames * 2; ++i) targetPtr[i] *= headroomMultiplier;
+                            }
+                        } else if (preHeadroomCount <= static_cast<int>(preOsCount)) {
+                            // Headroom applied immediately after SoXR (before post-oversampling VSTs)
+                            if (headroomMultiplier < 0.999f) {
+                                for (size_t i = 0; i < missingFrames * 2; ++i) targetPtr[i] *= headroomMultiplier;
+                            }
+                            vstChain->ProcessRange(preOsCount, totalPlugins, targetPtr, static_cast<int>(missingFrames), 2, bs);
+                        } else {
+                            // Headroom applied between post-oversampling plugins at preHeadroomCount
+                            size_t splitHeadroom = (std::min)(static_cast<size_t>(preHeadroomCount), totalPlugins);
+                            vstChain->ProcessRange(preOsCount, splitHeadroom, targetPtr, static_cast<int>(missingFrames), 2, bs);
+                            if (headroomMultiplier < 0.999f) {
+                                for (size_t i = 0; i < missingFrames * 2; ++i) targetPtr[i] *= headroomMultiplier;
+                            }
+                            if (splitHeadroom < totalPlugins) {
+                                vstChain->ProcessRange(splitHeadroom, totalPlugins, targetPtr, static_cast<int>(missingFrames), 2, bs);
+                            }
+                        }
+                    } else {
+                        if (headroomMultiplier < 0.999f) {
+                            for (size_t i = 0; i < missingFrames * 2; ++i) targetPtr[i] *= headroomMultiplier;
+                        }
+                    }
                 } else {
                     std::memset(targetPtr, 0, missingFrames * 2 * sizeof(float));
-                }
-            }
-
-            // 2. VST Chain Processing for newly fetched frames
-            if (vstChain) {
-                int bs = PresetManager::Instance().GetSessionState().vstBlockSize;
-                if (bs <= 0) bs = 1024;
-                vstChain->Process(targetPtr, static_cast<int>(missingFrames), 2, bs);
-            }
-
-            // 2.5 Apply Headroom Attenuation for newly fetched frames
-            if (headroomMultiplier < 0.999f) {
-                for (size_t i = 0; i < missingFrames * 2; ++i) {
-                    targetPtr[i] *= headroomMultiplier;
                 }
             }
         }

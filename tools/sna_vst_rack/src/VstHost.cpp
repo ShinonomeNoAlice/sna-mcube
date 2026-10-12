@@ -989,17 +989,25 @@ VstPlugin* VstChain::GetPlugin(size_t index) {
 }
 
 void VstChain::SetSampleRateAndBlockSize(double sampleRate, int blockSize) {
+    SetSampleRateAndBlockSizeForRange(0, plugins.size(), sampleRate, blockSize);
+}
+
+void VstChain::SetSampleRateAndBlockSizeForRange(size_t startIdx, size_t endIdx, double sampleRate, int blockSize) {
     int activeBlock = (blockSize > 0) ? blockSize : 1024;
+    struct SRRangeReq { size_t start; size_t end; double rate; int bs; };
     if (hostThreadId != 0 && GetCurrentThreadId() != hostThreadId && msgHwnd) {
-        struct SRReq { double rate; int bs; } req = { sampleRate, activeBlock };
-        SendMessage(msgHwnd, WM_USER + 102, reinterpret_cast<WPARAM>(&req), 0);
+        SRRangeReq req = { startIdx, endIdx, sampleRate, activeBlock };
+        SendMessage(msgHwnd, WM_USER + 104, reinterpret_cast<WPARAM>(&req), 0);
         return;
     }
     std::lock_guard<std::mutex> lock(chainMutex);
     this->currentSampleRate = sampleRate;
     this->currentBlockSize = activeBlock;
-    for (auto& p : plugins) {
-        p->SetSampleRateAndBlockSize(sampleRate, activeBlock);
+    size_t limit = (std::min)(endIdx, plugins.size());
+    for (size_t i = startIdx; i < limit; ++i) {
+        if (plugins[i]) {
+            plugins[i]->SetSampleRateAndBlockSize(sampleRate, activeBlock);
+        }
     }
 }
 
@@ -1011,8 +1019,15 @@ void VstChain::Reset() {
 }
 
 void VstChain::Process(float* interleavedBuffer, int numSamples, int numChannels, int targetBlockSize) {
+    ProcessRange(0, plugins.size(), interleavedBuffer, numSamples, numChannels, targetBlockSize);
+}
+
+void VstChain::ProcessRange(size_t startIdx, size_t endIdx, float* interleavedBuffer, int numSamples, int numChannels, int targetBlockSize) {
     std::lock_guard<std::mutex> lock(chainMutex);
     if (plugins.empty() || numSamples <= 0 || numChannels <= 0) return;
+    if (startIdx >= plugins.size() || startIdx >= endIdx) return;
+
+    size_t limit = (std::min)(endIdx, plugins.size());
 
     if (planarChannels.size() != (size_t)numChannels) {
         planarChannels.resize(numChannels);
@@ -1035,8 +1050,9 @@ void VstChain::Process(float* interleavedBuffer, int numSamples, int numChannels
 
     int bs = (targetBlockSize > 0) ? targetBlockSize : ((currentBlockSize > 0) ? currentBlockSize : 1024);
 
-    // Process each plugin sequentially
-    for (auto& plugin : plugins) {
+    // Process each plugin in [startIdx, limit) sequentially
+    for (size_t idx = startIdx; idx < limit; ++idx) {
+        auto& plugin = plugins[idx];
         if (!plugin) continue;
         if (numSamples > bs) {
             int offset = 0;
@@ -1091,6 +1107,22 @@ LRESULT CALLBACK VstChain::ChainWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, 
             chain->currentBlockSize = req->bs;
             for (auto& p : chain->plugins) {
                 p->SetSampleRateAndBlockSize(req->rate, req->bs);
+            }
+        }
+        return 0;
+    }
+    if (uMsg == (WM_USER + 104)) {
+        struct SRRangeReq { size_t start; size_t end; double rate; int bs; };
+        auto* req = reinterpret_cast<SRRangeReq*>(wParam);
+        if (req) {
+            std::lock_guard<std::mutex> lock(chain->chainMutex);
+            chain->currentSampleRate = req->rate;
+            chain->currentBlockSize = req->bs;
+            size_t limit = (std::min)(req->end, chain->plugins.size());
+            for (size_t i = req->start; i < limit; ++i) {
+                if (chain->plugins[i]) {
+                    chain->plugins[i]->SetSampleRateAndBlockSize(req->rate, req->bs);
+                }
             }
         }
         return 0;

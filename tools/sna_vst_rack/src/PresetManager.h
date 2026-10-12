@@ -18,6 +18,8 @@ struct RackPreset {
     std::string description;
     std::string filePath;
     std::vector<PluginPresetConfig> plugins;
+    int preOversamplingCount = 0; // Number of leading plugins running at input sample rate before SoXR
+    int preHeadroomCount = -1;    // Index after which headroom is applied (-1 = before all post-oversampling plugins, or after N plugins)
 };
 
 struct PluginRuntimeState {
@@ -40,6 +42,8 @@ struct SessionState {
     double headroomDb = 0.0;
     std::string soxrQuality = "Very High";
     int vstBlockSize = 1024;
+    int preOversamplingCount = 0;
+    int preHeadroomCount = -1;
     std::map<std::string, PluginRuntimeState> pluginStates;
 };
 
@@ -49,7 +53,7 @@ public:
 
     void Initialize();
     RackPreset LoadPreset(const std::string& path);
-    bool SaveCurrentAsPreset(const std::string& name, const std::vector<PluginPresetConfig>& plugins);
+    bool SaveCurrentAsPreset(const std::string& name, const std::vector<PluginPresetConfig>& plugins, int preOversamplingCount = 0, int preHeadroomCount = -1);
 
     void LoadSessionState();
     void SaveSessionState();

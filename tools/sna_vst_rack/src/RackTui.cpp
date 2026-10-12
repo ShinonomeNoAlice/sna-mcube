@@ -160,7 +160,10 @@ void RackTui::ProcessInput(int ch) {
                 if (modalSelectedIndex + 1 < static_cast<int>(presets.size())) modalSelectedIndex++;
             } else if (ch == 10 || ch == 13) { // Enter
                 if (modalSelectedIndex >= 0 && modalSelectedIndex < static_cast<int>(presets.size())) {
-                    RackAudioEngine::Instance().GetVstChain()->LoadPreset(presets[modalSelectedIndex]);
+                    const auto& selPreset = presets[modalSelectedIndex];
+                    RackAudioEngine::Instance().GetVstChain()->LoadPreset(selPreset);
+                    RackAudioEngine::Instance().SetPreOversamplingCount(selPreset.preOversamplingCount);
+                    RackAudioEngine::Instance().SetPreHeadroomCount(selPreset.preHeadroomCount);
                 }
                 currentModal = ModalType::None;
             } else if (ch == 's' || ch == 'S') {
@@ -195,7 +198,7 @@ void RackTui::ProcessInput(int ch) {
             if (ch == KEY_UP || ch == 'k') {
                 if (modalSelectedIndex > 0) modalSelectedIndex--;
             } else if (ch == KEY_DOWN || ch == 'j') {
-                if (modalSelectedIndex < 5) modalSelectedIndex++;
+                if (modalSelectedIndex < 7) modalSelectedIndex++;
             } else if (modalSelectedIndex == 0) {
                 // Output Device
                 if (ch == 10 || ch == 13 || ch == ' ') {
@@ -278,6 +281,28 @@ void RackTui::ProcessInput(int ch) {
                     idx = (idx - 1 + static_cast<int>(headroomOptions.size())) % static_cast<int>(headroomOptions.size());
                     RackAudioEngine::Instance().SetHeadroomDb(headroomOptions[idx]);
                 }
+            } else if (modalSelectedIndex == 6) {
+                // Pre-Oversampling (number of VSTs running at native rate before SoXR)
+                int cur = RackAudioEngine::Instance().GetPreOversamplingCount();
+                size_t maxCount = RackAudioEngine::Instance().GetVstChain() ? RackAudioEngine::Instance().GetVstChain()->GetPluginCount() : 16;
+                if (ch == 10 || ch == 13 || ch == ' ' || ch == KEY_RIGHT || ch == '+' || ch == '=') {
+                    if (static_cast<size_t>(cur) < maxCount) RackAudioEngine::Instance().SetPreOversamplingCount(cur + 1);
+                    else RackAudioEngine::Instance().SetPreOversamplingCount(0);
+                } else if (ch == KEY_LEFT || ch == '-' || ch == '_') {
+                    if (cur > 0) RackAudioEngine::Instance().SetPreOversamplingCount(cur - 1);
+                    else RackAudioEngine::Instance().SetPreOversamplingCount(static_cast<int>(maxCount));
+                }
+            } else if (modalSelectedIndex == 7) {
+                // Pre-Headroom (slot after which headroom is applied, -1 = default / end)
+                int cur = RackAudioEngine::Instance().GetPreHeadroomCount();
+                size_t maxCount = RackAudioEngine::Instance().GetVstChain() ? RackAudioEngine::Instance().GetVstChain()->GetPluginCount() : 16;
+                if (ch == 10 || ch == 13 || ch == ' ' || ch == KEY_RIGHT || ch == '+' || ch == '=') {
+                    if (cur < static_cast<int>(maxCount)) RackAudioEngine::Instance().SetPreHeadroomCount(cur + 1);
+                    else RackAudioEngine::Instance().SetPreHeadroomCount(-1);
+                } else if (ch == KEY_LEFT || ch == '-' || ch == '_') {
+                    if (cur > -1) RackAudioEngine::Instance().SetPreHeadroomCount(cur - 1);
+                    else RackAudioEngine::Instance().SetPreHeadroomCount(static_cast<int>(maxCount));
+                }
             }
             return;
         } else if (currentModal == ModalType::DevicePicker) {
@@ -311,7 +336,9 @@ void RackTui::ProcessInput(int ch) {
                         c.showUi = p->GetShowUi();
                         cfgs.push_back(c);
                     }
-                    PresetManager::Instance().SaveCurrentAsPreset(textInputBuffer, cfgs);
+                    int preOs = RackAudioEngine::Instance().GetPreOversamplingCount();
+                    int preHr = RackAudioEngine::Instance().GetPreHeadroomCount();
+                    PresetManager::Instance().SaveCurrentAsPreset(textInputBuffer, cfgs, preOs, preHr);
                 }
                 currentModal = ModalType::None;
                 textInputBuffer.clear();
@@ -725,7 +752,7 @@ void RackTui::RenderThemeModal(int width, int height) {
 
 void RackTui::RenderDacModal(int width, int height) {
     int modalW = (std::min)(width - 6, 70);
-    int modalH = 14;
+    int modalH = 16;
     int startX = (width - modalW) / 2;
     int startY = (height - modalH) / 2;
 
@@ -744,11 +771,19 @@ void RackTui::RenderDacModal(int width, int height) {
     double bufMs = RackAudioEngine::Instance().GetDacBufferMs();
     int settlingMs = RackAudioEngine::Instance().GetDacSettlingMs();
     double headroomDb = RackAudioEngine::Instance().GetHeadroomDb();
+    int preOsCount = RackAudioEngine::Instance().GetPreOversamplingCount();
+    int preHrCount = RackAudioEngine::Instance().GetPreHeadroomCount();
 
-    char bufStr[32], setStr[32], hrStr[32];
+    char bufStr[32], setStr[32], hrStr[32], preOsStr[48], preHrStr[48];
     sprintf_s(bufStr, "%.1f ms", bufMs);
     sprintf_s(setStr, "%d ms", settlingMs);
     sprintf_s(hrStr, "%.1f dB", headroomDb);
+    if (preOsCount <= 0) sprintf_s(preOsStr, "None (all post-SoXR)");
+    else sprintf_s(preOsStr, "%d plugin(s) at native rate", preOsCount);
+
+    if (preHrCount < 0) sprintf_s(preHrStr, "Default (end of chain)");
+    else if (preHrCount == 0) sprintf_s(preHrStr, "Post-SoXR (before all post-VSTs)");
+    else sprintf_s(preHrStr, "After slot #%d", preHrCount);
 
     struct SettingRow {
         const char* label;
@@ -756,12 +791,14 @@ void RackTui::RenderDacModal(int width, int height) {
     };
 
     std::vector<SettingRow> rows = {
-        { "Output Device:", devName },
-        { "Oversampling:",  osMode },
-        { "SoXR Quality:",  soxrQ },
-        { "Buffer Size:",   bufStr },
-        { "DAC Settling:",  setStr },
-        { "Headroom:",      hrStr }
+        { "Output Device:",    devName },
+        { "Oversampling:",     osMode },
+        { "SoXR Quality:",     soxrQ },
+        { "Buffer Size:",      bufStr },
+        { "DAC Settling:",     setStr },
+        { "Headroom:",         hrStr },
+        { "Pre-Oversampling:", preOsStr },
+        { "Pre-Headroom:",     preHrStr }
     };
 
     for (size_t i = 0; i < rows.size(); ++i) {
@@ -769,19 +806,19 @@ void RackTui::RenderDacModal(int width, int height) {
         bool isSel = (static_cast<int>(i) == modalSelectedIndex);
         if (isSel) {
             ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextHighlight);
-            mvwprintw(stdscr, rY, startX + 3, "> %-16s [ %-38s ]", rows[i].label, rows[i].value.c_str());
+            mvwprintw(stdscr, rY, startX + 3, "> %-18s [ %-36s ]", rows[i].label, rows[i].value.c_str());
             ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextHighlight);
         } else {
             ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextNormal);
-            mvwprintw(stdscr, rY, startX + 3, "  %-16s [ %-38s ]", rows[i].label, rows[i].value.c_str());
+            mvwprintw(stdscr, rY, startX + 3, "  %-18s [ %-36s ]", rows[i].label, rows[i].value.c_str());
             ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextNormal);
         }
     }
 
     ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextDim);
-    mvwprintw(stdscr, startY + 9, startX + 3, "--------------------------------------------------------------");
-    mvwprintw(stdscr, startY + 10, startX + 3, "[Up/Down] Navigate   [Left/Right/Enter] Change Value");
-    mvwprintw(stdscr, startY + 11, startX + 3, "[Enter on Device] Open Output Device Picker   [Esc] Close");
+    mvwprintw(stdscr, startY + 11, startX + 3, "--------------------------------------------------------------");
+    mvwprintw(stdscr, startY + 12, startX + 3, "[Up/Down] Navigate   [Left/Right/Enter] Change Value");
+    mvwprintw(stdscr, startY + 13, startX + 3, "[Enter on Device] Open Output Device Picker   [Esc] Close");
     ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextDim);
 }
 

@@ -148,7 +148,9 @@ public:
 
     void LoadPreset(const RackPreset& preset);
     void Process(float* interleavedBuffer, int numSamples, int numChannels, int targetBlockSize = 0);
+    void ProcessRange(size_t startIdx, size_t endIdx, float* interleavedBuffer, int numSamples, int numChannels, int targetBlockSize = 0);
     void SetSampleRateAndBlockSize(double sampleRate, int blockSize);
+    void SetSampleRateAndBlockSizeForRange(size_t startIdx, size_t endIdx, double sampleRate, int blockSize);
     void Reset();
 
     void SwapPlugins(size_t i, size_t j);
