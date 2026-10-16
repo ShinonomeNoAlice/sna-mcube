@@ -445,8 +445,9 @@ bool RackAudioEngine::InitWasapiDac() {
 
     if (vstChain) {
         int bs = PresetManager::Instance().GetSessionState().vstBlockSize;
-        if (bs <= 0) bs = 1024;
-        vstChain->SetSampleRateAndBlockSize(configuredDacRate, bs);
+        if (bs < 0) bs = 0;
+        int activeBs = (bs > 0) ? bs : static_cast<int>(outputBufferFrames);
+        vstChain->SetSampleRateAndBlockSize(configuredDacRate, activeBs);
     }
 
     LogInfo("InitWasapiDac: Successfully opened DAC '" + dacDeviceName + "' (" + activeDeviceId + ") at " + 
@@ -544,14 +545,15 @@ bool RackAudioEngine::Start() {
 
         uint32_t inRate = (shmHeader && shmHeader->inputSampleRate > 0) ? shmHeader->inputSampleRate : 44100;
         int bs = session.vstBlockSize;
-        if (bs <= 0) bs = 1024;
+        if (bs < 0) bs = 0;
+        int activeBs = (bs > 0) ? bs : static_cast<int>(outputBufferFrames);
         size_t total = vstChain->GetPluginCount();
         size_t split = (std::min)(static_cast<size_t>(std::max(0, preOversamplingCount)), total);
         if (split > 0) {
-            vstChain->SetSampleRateAndBlockSizeForRange(0, split, static_cast<double>(inRate), bs);
+            vstChain->SetSampleRateAndBlockSizeForRange(0, split, static_cast<double>(inRate), activeBs);
         }
         if (split < total) {
-            vstChain->SetSampleRateAndBlockSizeForRange(split, total, static_cast<double>(configuredDacRate), bs);
+            vstChain->SetSampleRateAndBlockSizeForRange(split, total, static_cast<double>(configuredDacRate), activeBs);
         }
     }
 
@@ -663,14 +665,15 @@ void RackAudioEngine::SetPreOversamplingCount(int count) {
     if (vstChain) {
         uint32_t inRate = (shmHeader && shmHeader->inputSampleRate > 0) ? shmHeader->inputSampleRate : 44100;
         int bs = PresetManager::Instance().GetSessionState().vstBlockSize;
-        if (bs <= 0) bs = 1024;
+        if (bs < 0) bs = 0;
+        int activeBs = (bs > 0) ? bs : static_cast<int>(outputBufferFrames);
         size_t total = vstChain->GetPluginCount();
         size_t split = (std::min)(static_cast<size_t>(std::max(0, count)), total);
         if (split > 0) {
-            vstChain->SetSampleRateAndBlockSizeForRange(0, split, static_cast<double>(inRate), bs);
+            vstChain->SetSampleRateAndBlockSizeForRange(0, split, static_cast<double>(inRate), activeBs);
         }
         if (split < total) {
-            vstChain->SetSampleRateAndBlockSizeForRange(split, total, static_cast<double>(configuredDacRate), bs);
+            vstChain->SetSampleRateAndBlockSizeForRange(split, total, static_cast<double>(configuredDacRate), activeBs);
         }
     }
 }
@@ -1079,7 +1082,7 @@ bool RackAudioEngine::RenderNextBlock(UINT32 framesNeeded) {
                 // For native rate, process all plugins with headroom inserted at preHeadroomCount
                 if (vstChain) {
                     int bs = PresetManager::Instance().GetSessionState().vstBlockSize;
-                    if (bs <= 0) bs = 1024;
+                    if (bs < 0) bs = 0;
                     size_t totalPlugins = vstChain->GetPluginCount();
 
                     if (preHeadroomCount < 0) {
@@ -1137,7 +1140,7 @@ bool RackAudioEngine::RenderNextBlock(UINT32 framesNeeded) {
 
                 if (resampler) {
                     int bs = PresetManager::Instance().GetSessionState().vstBlockSize;
-                    if (bs <= 0) bs = 1024;
+                    if (bs < 0) bs = 0;
                     size_t totalPlugins = vstChain ? vstChain->GetPluginCount() : 0;
                     size_t preOsCount = (std::min)(static_cast<size_t>(std::max(0, preOversamplingCount)), totalPlugins);
 

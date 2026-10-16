@@ -560,7 +560,7 @@ void VstPlugin::SetSampleRateAndBlockSize(double sampleRate, int blockSize) {
     ProcessSetup setup;
     setup.processMode = kRealtime;
     setup.symbolicSampleSize = kSample32;
-    setup.maxSamplesPerBlock = this->currentBlockSize;
+    setup.maxSamplesPerBlock = (std::max)(16384, this->currentBlockSize);
     setup.sampleRate = this->currentSampleRate;
 
     processor->setupProcessing(setup);
@@ -1196,16 +1196,14 @@ void VstChain::ProcessRange(size_t startIdx, size_t endIdx, float* interleavedBu
         }
     }
 
-    int bs = (targetBlockSize > 0) ? targetBlockSize : ((currentBlockSize > 0) ? currentBlockSize : 1024);
-
     // Process each plugin in [startIdx, limit) sequentially
     for (size_t idx = startIdx; idx < limit; ++idx) {
         auto& plugin = plugins[idx];
         if (!plugin) continue;
-        if (numSamples > bs) {
+        if (targetBlockSize > 0 && numSamples > targetBlockSize) {
             int offset = 0;
             while (offset < numSamples) {
-                int chunkSize = (std::min)(bs, numSamples - offset);
+                int chunkSize = (std::min)(targetBlockSize, numSamples - offset);
                 for (int c = 0; c < numChannels; ++c) {
                     planarChannelPointers[c] = planarChannels[c].data() + offset;
                 }

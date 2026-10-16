@@ -428,7 +428,7 @@ void RackTui::ProcessInput(int ch) {
             std::vector<std::string> qModes = { "Very High", "High", "Medium", "Low" };
             std::vector<double> bufOptions = { 1.0, 2.0, 5.0, 10.0, 15.0, 20.0, 30.0, 50.0 };
             std::vector<int> settlingOptions = { 0, 50, 100, 200, 300, 500, 1000 };
-            std::vector<int> blockSizeOptions = { 256, 512, 1024, 2048 };
+            std::vector<int> blockSizeOptions = { 0, 256, 512, 1024, 2048, 4096 };
             auto themes = ThemeEngine::Instance().GetAvailableThemes();
 
             const int kTotalSettingsRows = 6;
@@ -493,8 +493,9 @@ void RackTui::ProcessInput(int ch) {
             } else if (modalSelectedIndex == 4) {
                 // VST Block Size
                 int cur = PresetManager::Instance().GetSessionState().vstBlockSize;
+                if (cur < 0) cur = 0;
                 auto it = std::find(blockSizeOptions.begin(), blockSizeOptions.end(), cur);
-                int idx = (it != blockSizeOptions.end()) ? static_cast<int>(std::distance(blockSizeOptions.begin(), it)) : 2;
+                int idx = (it != blockSizeOptions.end()) ? static_cast<int>(std::distance(blockSizeOptions.begin(), it)) : 0;
                 if (ch == 10 || ch == 13 || ch == ' ' || ch == KEY_RIGHT || ch == '+' || ch == '=') {
                     idx = (idx + 1) % static_cast<int>(blockSizeOptions.size());
                     PresetManager::Instance().GetSessionState().vstBlockSize = blockSizeOptions[idx];
@@ -1394,13 +1395,17 @@ void RackTui::RenderSettingsModal(int width, int height) {
     double bufMs = RackAudioEngine::Instance().GetDacBufferMs();
     int settlingMs = RackAudioEngine::Instance().GetDacSettlingMs();
     int blockSize = PresetManager::Instance().GetSessionState().vstBlockSize;
-    if (blockSize <= 0) blockSize = 1024;
+    if (blockSize < 0) blockSize = 0;
     std::string themeName = ThemeEngine::Instance().GetCurrentThemeName();
 
     char bufStr[32], setStr[32], bsStr[32];
     sprintf_s(bufStr, "%.1f ms", bufMs);
     sprintf_s(setStr, "%d ms", settlingMs);
-    sprintf_s(bsStr, "%d frames", blockSize);
+    if (blockSize == 0) {
+        sprintf_s(bsStr, "Passthrough (Auto)");
+    } else {
+        sprintf_s(bsStr, "%d frames", blockSize);
+    }
 
     struct SettingItem {
         const char* label;

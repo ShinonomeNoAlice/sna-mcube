@@ -348,11 +348,11 @@ OutputState SnaVstTrackOut::Play(IBuffer *buffer, IBufferProvider *provider) {
     }
     this->isPlaying = true;
 
-    // Watermark throttling: limit queued audio in shared memory to ~200ms
-    // so our internal buffer remains nimble and responsive (<250ms latency)
-    // rather than unbounded buffering up to 262,144 frames (~5.9 seconds).
+    // Watermark throttling: limit queued audio in shared memory to ~500ms
+    // so our internal buffer remains nimble and responsive while providing
+    // a rock-solid cushion against thread-scheduling jitter.
     uint32_t sRate = buffer->SampleRate() ? buffer->SampleRate() : 44100;
-    uint64_t maxQueuedFrames = static_cast<uint64_t>(sRate * 200 / 1000); // 200ms watermark
+    uint64_t maxQueuedFrames = static_cast<uint64_t>(sRate * 500 / 1000); // 500ms watermark
     if (maxQueuedFrames < frames * 2) maxQueuedFrames = frames * 2;
 
     uint64_t available = sna::ipc::ShmFramesAvailableToWrite(this->header);
@@ -365,15 +365,15 @@ OutputState SnaVstTrackOut::Play(IBuffer *buffer, IBufferProvider *provider) {
             break;
         }
         if (this->hBufferNeeded) {
-            WaitForSingleObject(this->hBufferNeeded, 20);
+            WaitForSingleObject(this->hBufferNeeded, 10);
         } else {
-            Sleep(5);
+            Sleep(2);
         }
         available = sna::ipc::ShmFramesAvailableToWrite(this->header);
         currentlyQueued = sna::ipc::ShmFramesAvailableToRead(this->header);
         auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - startWait).count();
-        if (elapsed > 100) {
+        if (elapsed > 50) {
             break;
         }
     }
@@ -383,9 +383,8 @@ OutputState SnaVstTrackOut::Play(IBuffer *buffer, IBufferProvider *provider) {
     }
 
     if (available < frames || currentlyQueued + frames > maxQueuedFrames) {
-        // Return positive milliseconds to sleep so Player.cpp sleeps briefly instead of 1-second fallback
-        int sleepMs = (std::max)(1, static_cast<int>(frames * 1000 / sRate));
-        return static_cast<OutputState>(sleepMs);
+        // Return 5ms retry duration so Player.cpp retries promptly without large sleeps
+        return static_cast<OutputState>(5);
     }
 
     size_t written = sna::ipc::ShmWrite(this->header, stereoSrc, frames);
@@ -404,16 +403,15 @@ double SnaVstTrackOut::Latency() {
     // Do NOT lock this->mutex here to prevent deadlocks with Player::queueMutex on UI thread.
     if (!this->header) return 0.0;
 
-    uint32_t inRate = this->header->inputSampleRate ? this->header->inputSampleRate : 44100;
-    uint64_t queuedFrames = sna::ipc::ShmFramesAvailableToRead(this->header);
-    double shmLatency = static_cast<double>(queuedFrames) / static_cast<double>(inRate);
-
+    // Return the hardware DAC latency. We intentionally do NOT add the shared memory
+    // queue depth here because Player.cpp multiplies Latency() by 250ms to determine
+    // thread sleep durations, which previously caused severe 50ms feeder stalls and underruns.
     double dacLatency = 0.0;
     if (this->header->dacSampleRate > 0 && this->header->dacLatencyFrames > 0) {
         dacLatency = static_cast<double>(this->header->dacLatencyFrames) / static_cast<double>(this->header->dacSampleRate);
     }
 
-    return shmLatency + dacLatency;
+    return dacLatency;
 }
 
 void SnaVstTrackOut::Drain() {
