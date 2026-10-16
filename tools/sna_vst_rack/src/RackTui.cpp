@@ -1345,6 +1345,12 @@ void RackTui::DrawStatusLine(int curY, int width) {
     ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextNormal);
 }
 
+static int Utf8DisplayWidth(const std::string& str) {
+    if (str.empty()) return 0;
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, str.c_str(), static_cast<int>(str.length()), nullptr, 0);
+    return wlen > 0 ? wlen : static_cast<int>(str.length());
+}
+
 void RackTui::DrawHotkeyBar(int curY, int width) {
     activeHotkeyRegions.clear();
 
@@ -1447,7 +1453,7 @@ void RackTui::DrawHotkeyBar(int curY, int width) {
 
     int totalLen = 0;
     for (const auto& it : items) {
-        totalLen += static_cast<int>(it.key.length()) + 2 + static_cast<int>(it.desc.length()) + 3;
+        totalLen += Utf8DisplayWidth(it.key) + 2 + Utf8DisplayWidth(it.desc) + 3;
     }
 
     int startX = (width - totalLen) / 2;
@@ -1460,16 +1466,18 @@ void RackTui::DrawHotkeyBar(int curY, int width) {
         int itemStart = curX;
 
         // Render key chip
+        wmove(stdscr, curY, curX);
         ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::SelectionBar);
-        mvwprintw(stdscr, curY, curX, " %s ", it.key.c_str());
+        wprintw(stdscr, " %s ", it.key.c_str());
         ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::SelectionBar);
-        curX += static_cast<int>(it.key.length()) + 2;
+        curX = getcurx(stdscr);
 
         // Render description
+        wmove(stdscr, curY, curX);
         ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::HotkeyDesc);
-        mvwprintw(stdscr, curY, curX, " %s  ", it.desc.c_str());
+        wprintw(stdscr, " %s  ", it.desc.c_str());
         ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::HotkeyDesc);
-        curX += static_cast<int>(it.desc.length()) + 3;
+        curX = getcurx(stdscr);
 
         // Register region for mouse clicks
         activeHotkeyRegions.push_back({ curY, itemStart, curX - 1, it.actionKey });
