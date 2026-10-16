@@ -21,6 +21,7 @@
 enum class ModalType {
     None,
     PresetPicker,
+    PluginManager,
     ThemePicker,
     Settings,
     DevicePicker,
@@ -71,6 +72,7 @@ private:
                    float peakDb, float rmsDb, float ispDb, float peakHoldDb, bool isSelected);
 
     void RenderPresetModal(int width, int height);
+    void RenderPluginManagerModal(int width, int height);
     void RenderThemeModal(int width, int height);
     void RenderSettingsModal(int width, int height);
     void RenderDevicePickerModal(int width, int height);
