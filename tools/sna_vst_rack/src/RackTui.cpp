@@ -235,6 +235,9 @@ void RackTui::MoveSelectedRowUp() {
     std::swap(cachedDisplayRows[selectedRowIndex], cachedDisplayRows[targetRow]);
     selectedRowIndex = targetRow;
     SyncPipelineStagesFromDisplayRows();
+    if (chain) chain->ResetAllMaxPeaks();
+    touchwin(stdscr);
+    Render();
 }
 
 void RackTui::MoveSelectedRowDown() {
@@ -252,6 +255,9 @@ void RackTui::MoveSelectedRowDown() {
     std::swap(cachedDisplayRows[selectedRowIndex], cachedDisplayRows[targetRow]);
     selectedRowIndex = targetRow;
     SyncPipelineStagesFromDisplayRows();
+    if (chain) chain->ResetAllMaxPeaks();
+    touchwin(stdscr);
+    Render();
 }
 
 void RackTui::ProcessInput(int ch) {
@@ -717,9 +723,9 @@ void RackTui::ProcessInput(int ch) {
                 }
             }
         }
-    } else if (ch == '+' || ch == '=') {
+    } else if (ch == CTL_UP || ch == CTL_PAD8 || ch == '+' || ch == '=') {
         MoveSelectedRowUp();
-    } else if (ch == '-' || ch == '_') {
+    } else if (ch == CTL_DOWN || ch == CTL_PAD2 || ch == '-' || ch == '_') {
         MoveSelectedRowDown();
     } else if (ch == 'p' || ch == 'P') {
         currentModal = ModalType::PresetPicker;
