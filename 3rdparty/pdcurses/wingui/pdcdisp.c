@@ -228,7 +228,7 @@ static LOGFONT PDC_get_logical_font( const int font_idx)
     lf.lfWeight = ((font_idx & 1) ? FW_EXTRABOLD : FW_NORMAL);
     lf.lfItalic = ((font_idx & 2) ? TRUE : FALSE);
     lf.lfCharSet = DEFAULT_CHARSET;
-    lf.lfQuality = ANTIALIASED_QUALITY;
+    lf.lfQuality = CLEARTYPE_NATURAL_QUALITY;
     lf.lfOutPrecision = OUT_TT_PRECIS;
     return( lf);
 }
@@ -370,6 +370,31 @@ static void PDC_transform_line_given_hdc( const HDC hdc, const int lineno,
 
     while( len)
     {
+        const chtype ch0 = *srcp & A_CHARTEXT;
+        if( ch0 == 0x2588)
+        {
+            const attr_t attrib = (attr_t)( *srcp & ~A_CHARTEXT);
+            RECT clip_rect;
+            PACKED_RGB fg, bg;
+            PDC_get_rgb_values( *srcp, &fg, &bg);
+            for( i = 0; i < len && attrib == (attr_t)( srcp[i] & ~A_CHARTEXT) && (srcp[i] & A_CHARTEXT) == 0x2588; i++)
+                ;
+            clip_rect.left = x * PDC_cxChar;
+            clip_rect.top = lineno * PDC_cyChar;
+            clip_rect.right = clip_rect.left + i * PDC_cxChar;
+            clip_rect.bottom = clip_rect.top + PDC_cyChar;
+            COLORREF fillCol = (*srcp & A_REVERSE) ? (COLORREF)bg : (COLORREF)fg;
+            SetBkColor( hdc, fillCol);
+            ExtTextOutW( hdc, clip_rect.left, clip_rect.top,
+                         ETO_CLIPPED | ETO_OPAQUE, &clip_rect,
+                         NULL, 0, NULL);
+            x += i;
+            srcp += i;
+            len -= i;
+            curr_color = -1;
+            continue;
+        }
+
         const attr_t attrib = (attr_t)( *srcp & ~A_CHARTEXT);
         const int color = (int)(( *srcp & A_COLOR) >> PDC_COLOR_SHIFT);
         attr_t new_font_attrib = (*srcp & (A_BOLD | A_ITALIC));
