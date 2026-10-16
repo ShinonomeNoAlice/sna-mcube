@@ -496,10 +496,12 @@ void RackAudioEngine::CloseWasapiDac() {
         resamplerInRate = 0;
         resamplerOutRate = 0;
     }
-    resampleInputStaging.clear();
+    if (GetTransportState() != sna::ipc::TransportPlaying) {
+        resampleInputStaging.clear();
+        pausedUnplayedStaging.clear();
+    }
     resampleOutputStaging.clear();
     tempResampleOut.clear();
-    pausedUnplayedStaging.clear();
     recentOutputFloats.clear();
     cachedBufferDuration = 0;
     cachedDurationCandidates.clear();
@@ -591,6 +593,7 @@ bool RackAudioEngine::RestartDac() {
 
     CloseWasapiDac();
 
+    bool wasPlaying = (GetTransportState() == sna::ipc::TransportPlaying);
     bool ok = InitWasapiDac();
     if (!ok && !selectedDeviceId.empty()) {
         LogWarning("InitWasapiDac failed for selected device, falling back to default device");
@@ -601,6 +604,9 @@ bool RackAudioEngine::RestartDac() {
     }
 
     if (ok) {
+        if (wasPlaying) {
+            settlingFramesRemaining.store(0, std::memory_order_release);
+        }
         isRunning.store(true);
         audioThread = std::thread(&RackAudioEngine::AudioThreadProc, this);
     } else {
@@ -1066,13 +1072,22 @@ bool RackAudioEngine::RenderNextBlock(UINT32 framesNeeded) {
 
         if (missingFrames > 0) {
             if (configuredDacRate == inRate) {
-                // Native rate: direct read
-                size_t read = 0;
-                if (shmHeader && GetTransportState() == sna::ipc::TransportPlaying) {
-                    read = sna::ipc::ShmRead(shmHeader, targetPtr, missingFrames);
+                // Native rate: consume any remaining input staging frames first
+                size_t takeFromStaging = 0;
+                if (!resampleInputStaging.empty()) {
+                    size_t availStaging = resampleInputStaging.size() / 2;
+                    takeFromStaging = (std::min)(availStaging, missingFrames);
+                    std::memcpy(targetPtr, resampleInputStaging.data(), takeFromStaging * 2 * sizeof(float));
+                    resampleInputStaging.erase(resampleInputStaging.begin(), resampleInputStaging.begin() + (takeFromStaging * 2));
                 }
-                if (read < missingFrames) {
-                    std::memset(targetPtr + (read * 2), 0, (missingFrames - read) * 2 * sizeof(float));
+
+                size_t stillMissing = missingFrames - takeFromStaging;
+                size_t read = 0;
+                if (stillMissing > 0 && shmHeader && GetTransportState() == sna::ipc::TransportPlaying) {
+                    read = sna::ipc::ShmRead(shmHeader, targetPtr + (takeFromStaging * 2), stillMissing);
+                }
+                if (takeFromStaging + read < missingFrames) {
+                    std::memset(targetPtr + ((takeFromStaging + read) * 2), 0, (missingFrames - (takeFromStaging + read)) * 2 * sizeof(float));
                     if (GetTransportState() == sna::ipc::TransportPlaying) {
                         underrunCount.fetch_add(1, std::memory_order_relaxed);
                     }
@@ -1134,7 +1149,6 @@ bool RackAudioEngine::RenderNextBlock(UINT32 framesNeeded) {
                     }
                     resamplerInRate = inRate;
                     resamplerOutRate = configuredDacRate;
-                    resampleInputStaging.clear();
                     resampleOutputStaging.clear();
                 }
 
