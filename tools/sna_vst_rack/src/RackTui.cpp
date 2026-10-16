@@ -76,6 +76,17 @@ void RackTui::Initialize() {
         ThemeEngine::Instance().SetTheme(savedTheme);
     }
 
+    const auto& session = PresetManager::Instance().GetSessionState();
+    if (std::abs(session.headroomDb) > 0.01) {
+        lastActiveHeadroomDb = session.headroomDb;
+    }
+    if (!session.oversampling.empty() && session.oversampling != "No Scaling") {
+        lastActiveOversamplingMode = session.oversampling;
+    }
+    if (session.yellowThresholdDb < -0.01) {
+        yellowThresholdDb = session.yellowThresholdDb;
+    }
+
     BuildDisplayRows();
     selectedRowIndex = 1;
 
@@ -371,6 +382,19 @@ void RackTui::ProcessInput(int ch) {
                     RackAudioEngine::Instance().GetVstChain()->LoadPreset(selPreset);
                     RackAudioEngine::Instance().SetPreOversamplingCount(selPreset.preOversamplingCount);
                     RackAudioEngine::Instance().SetPreHeadroomCount(selPreset.preHeadroomCount);
+                    if (!selPreset.oversampling.empty()) {
+                        RackAudioEngine::Instance().SetOversamplingMode(selPreset.oversampling);
+                        if (selPreset.oversampling != "No Scaling") {
+                            lastActiveOversamplingMode = selPreset.oversampling;
+                        }
+                    }
+                    RackAudioEngine::Instance().SetHeadroomDb(selPreset.headroomDb);
+                    if (std::abs(selPreset.headroomDb) > 0.01) {
+                        lastActiveHeadroomDb = selPreset.headroomDb;
+                    }
+                    if (selPreset.yellowThresholdDb < -0.01) {
+                        yellowThresholdDb = selPreset.yellowThresholdDb;
+                    }
                     BuildDisplayRows();
                     selectedRowIndex = 1;
                 }
@@ -403,7 +427,9 @@ void RackTui::ProcessInput(int ch) {
                     }
                     int preOs = RackAudioEngine::Instance().GetPreOversamplingCount();
                     int preHr = RackAudioEngine::Instance().GetPreHeadroomCount();
-                    PresetManager::Instance().OverwritePreset(selPreset.filePath, selPreset.name, cfgs, preOs, preHr);
+                    std::string curOs = RackAudioEngine::Instance().GetOversamplingMode();
+                    double curHr = RackAudioEngine::Instance().GetHeadroomDb();
+                    PresetManager::Instance().OverwritePreset(selPreset.filePath, selPreset.name, cfgs, preOs, preHr, curOs, curHr, yellowThresholdDb);
                     currentModal = ModalType::None;
                 }
             } else if (ch == 'd' || ch == 'D' || ch == KEY_DC) { // Delete highlighted preset
@@ -466,7 +492,9 @@ void RackTui::ProcessInput(int ch) {
                     }
                     int preOs = RackAudioEngine::Instance().GetPreOversamplingCount();
                     int preHr = RackAudioEngine::Instance().GetPreHeadroomCount();
-                    PresetManager::Instance().OverwritePreset(presetPath, "", cfgs, preOs, preHr);
+                    std::string curOs = RackAudioEngine::Instance().GetOversamplingMode();
+                    double curHr = RackAudioEngine::Instance().GetHeadroomDb();
+                    PresetManager::Instance().OverwritePreset(presetPath, "", cfgs, preOs, preHr, curOs, curHr, yellowThresholdDb);
                 }
                 currentModal = ModalType::None;
                 modalSelectedIndex = 0;
@@ -626,7 +654,9 @@ void RackTui::ProcessInput(int ch) {
                     }
                     int preOs = RackAudioEngine::Instance().GetPreOversamplingCount();
                     int preHr = RackAudioEngine::Instance().GetPreHeadroomCount();
-                    PresetManager::Instance().SaveCurrentAsPreset(textInputBuffer, cfgs, preOs, preHr);
+                    std::string curOs = RackAudioEngine::Instance().GetOversamplingMode();
+                    double curHr = RackAudioEngine::Instance().GetHeadroomDb();
+                    PresetManager::Instance().SaveCurrentAsPreset(textInputBuffer, cfgs, preOs, preHr, curOs, curHr, yellowThresholdDb);
                 }
                 currentModal = ModalType::None;
                 textInputBuffer.clear();
@@ -647,6 +677,9 @@ void RackTui::ProcessInput(int ch) {
             } else if (ch == 10 || ch == 13 || ch == ' ') {
                 if (modalSelectedIndex >= 0 && modalSelectedIndex < static_cast<int>(osModes.size())) {
                     RackAudioEngine::Instance().SetOversamplingMode(osModes[modalSelectedIndex]);
+                    if (osModes[modalSelectedIndex] != "No Scaling") {
+                        lastActiveOversamplingMode = osModes[modalSelectedIndex];
+                    }
                 }
                 currentModal = ModalType::None;
             }
@@ -660,6 +693,9 @@ void RackTui::ProcessInput(int ch) {
             } else if (ch == 10 || ch == 13 || ch == ' ') {
                 if (modalSelectedIndex >= 0 && modalSelectedIndex < static_cast<int>(headroomOptions.size())) {
                     RackAudioEngine::Instance().SetHeadroomDb(headroomOptions[modalSelectedIndex]);
+                    if (std::abs(headroomOptions[modalSelectedIndex]) > 0.01) {
+                        lastActiveHeadroomDb = headroomOptions[modalSelectedIndex];
+                    }
                 }
                 currentModal = ModalType::None;
             }
@@ -749,10 +785,22 @@ void RackTui::ProcessInput(int ch) {
                 if (chain) chain->ToggleBypass(row.pluginIndex);
             } else if (row.type == RackDisplayRow::Soxr) {
                 std::string cur = RackAudioEngine::Instance().GetOversamplingMode();
-                RackAudioEngine::Instance().SetOversamplingMode(cur == "No Scaling" ? "Max (Integer Scaling)" : "No Scaling");
+                if (cur != "No Scaling") {
+                    lastActiveOversamplingMode = cur;
+                    RackAudioEngine::Instance().SetOversamplingMode("No Scaling");
+                } else {
+                    std::string restoreMode = (!lastActiveOversamplingMode.empty() && lastActiveOversamplingMode != "No Scaling") ? lastActiveOversamplingMode : "Max (Integer Scaling)";
+                    RackAudioEngine::Instance().SetOversamplingMode(restoreMode);
+                }
             } else if (row.type == RackDisplayRow::Headroom) {
                 double hr = RackAudioEngine::Instance().GetHeadroomDb();
-                RackAudioEngine::Instance().SetHeadroomDb(hr < -0.01 ? 0.0 : -1.0);
+                if (std::abs(hr) > 0.01) {
+                    lastActiveHeadroomDb = hr;
+                    RackAudioEngine::Instance().SetHeadroomDb(0.0);
+                } else {
+                    double restoreDb = (std::abs(lastActiveHeadroomDb) > 0.01) ? lastActiveHeadroomDb : -1.0;
+                    RackAudioEngine::Instance().SetHeadroomDb(restoreDb);
+                }
             }
         }
     } else if (ch == 10 || ch == 13) { // Enter

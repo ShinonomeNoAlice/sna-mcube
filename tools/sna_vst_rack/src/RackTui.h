@@ -109,6 +109,10 @@ private:
     std::string confirmTargetPath;
     size_t confirmTargetPluginIndex = 0;
 
+    double lastActiveHeadroomDb = -1.0;
+    std::string lastActiveOversamplingMode = "Max (Integer Scaling)";
+    double yellowThresholdDb = -6.0;
+
     std::vector<RackDisplayRow> cachedDisplayRows;
     std::vector<ClickableRegion> activeHotkeyRegions;
     std::vector<std::pair<int, int>> activeRackRowRegions; // y -> displayRow index

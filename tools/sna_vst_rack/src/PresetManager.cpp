@@ -97,10 +97,14 @@ void PresetManager::LoadSessionState() {
         if (j.contains("dac_buffer_ms")) sessionState.dacBufferMs = j["dac_buffer_ms"].get<double>();
         if (j.contains("dac_settling_ms")) sessionState.dacSettlingMs = j["dac_settling_ms"].get<int>();
         if (j.contains("headroom_db")) sessionState.headroomDb = j["headroom_db"].get<double>();
+        if (j.contains("yellow_threshold_db")) sessionState.yellowThresholdDb = j["yellow_threshold_db"].get<double>();
         if (j.contains("soxr_quality")) sessionState.soxrQuality = j["soxr_quality"].get<std::string>();
         if (j.contains("vst_block_size")) sessionState.vstBlockSize = j["vst_block_size"].get<int>();
         if (j.contains("pre_oversampling_count")) sessionState.preOversamplingCount = j["pre_oversampling_count"].get<int>();
         if (j.contains("pre_headroom_count")) sessionState.preHeadroomCount = j["pre_headroom_count"].get<int>();
+        if (j.contains("deleted_presets") && j["deleted_presets"].is_array()) {
+            sessionState.deletedPresets = j["deleted_presets"].get<std::vector<std::string>>();
+        }
 
         if (j.contains("plugins") && j["plugins"].is_object()) {
             for (auto& [key, val] : j["plugins"].items()) {
@@ -131,10 +135,12 @@ void PresetManager::SaveSessionState() {
         j["dac_buffer_ms"] = sessionState.dacBufferMs;
         j["dac_settling_ms"] = sessionState.dacSettlingMs;
         j["headroom_db"] = sessionState.headroomDb;
+        j["yellow_threshold_db"] = sessionState.yellowThresholdDb;
         j["soxr_quality"] = sessionState.soxrQuality;
         j["vst_block_size"] = sessionState.vstBlockSize;
         j["pre_oversampling_count"] = sessionState.preOversamplingCount;
         j["pre_headroom_count"] = sessionState.preHeadroomCount;
+        j["deleted_presets"] = sessionState.deletedPresets;
 
         json pluginsObj = json::object();
         for (const auto& [key, st] : sessionState.pluginStates) {
@@ -211,6 +217,9 @@ RackPreset PresetManager::LoadPreset(const std::string& path) {
         preset.description = tomlData["description"].value_or("");
         preset.preOversamplingCount = static_cast<int>(tomlData["pre_oversampling_count"].value_or(0));
         preset.preHeadroomCount = static_cast<int>(tomlData["pre_headroom_count"].value_or(-1));
+        preset.oversampling = tomlData["oversampling"].value_or("Max (Integer Scaling)");
+        preset.headroomDb = tomlData["headroom_db"].value_or(0.0);
+        preset.yellowThresholdDb = tomlData["yellow_threshold_db"].value_or(-6.0);
 
         auto chainArray = tomlData["chain"].as_array();
         if (chainArray) {
@@ -248,7 +257,7 @@ RackPreset PresetManager::LoadPreset(const std::string& path) {
     return preset;
 }
 
-static bool WritePresetFile(const std::string& targetPath, const std::string& name, const std::vector<PluginPresetConfig>& plugins, int preOversamplingCount, int preHeadroomCount) {
+static bool WritePresetFile(const std::string& targetPath, const std::string& name, const std::vector<PluginPresetConfig>& plugins, int preOversamplingCount, int preHeadroomCount, const std::string& oversampling, double headroomDb, double yellowThresholdDb) {
     try {
         std::ofstream file(targetPath);
         if (!file.is_open()) return false;
@@ -257,7 +266,10 @@ static bool WritePresetFile(const std::string& targetPath, const std::string& na
         file << "name = \"" << name << "\"\n";
         file << "description = \"User saved preset\"\n";
         file << "pre_oversampling_count = " << preOversamplingCount << "\n";
-        file << "pre_headroom_count = " << preHeadroomCount << "\n\n";
+        file << "pre_headroom_count = " << preHeadroomCount << "\n";
+        file << "oversampling = \"" << oversampling << "\"\n";
+        file << "headroom_db = " << headroomDb << "\n";
+        file << "yellow_threshold_db = " << yellowThresholdDb << "\n\n";
 
         for (const auto& p : plugins) {
             file << "[[chain]]\n";
@@ -281,37 +293,51 @@ static bool WritePresetFile(const std::string& targetPath, const std::string& na
     }
 }
 
-bool PresetManager::SaveCurrentAsPreset(const std::string& name, const std::vector<PluginPresetConfig>& plugins, int preOversamplingCount, int preHeadroomCount) {
+bool PresetManager::SaveCurrentAsPreset(const std::string& name, const std::vector<PluginPresetConfig>& plugins, int preOversamplingCount, int preHeadroomCount, const std::string& oversampling, double headroomDb, double yellowThresholdDb) {
     std::string safeName = name;
     if (safeName.empty()) safeName = "preset_custom";
     if (safeName.find(".toml") == std::string::npos) {
         safeName += ".toml";
     }
 
+    // If saving a preset with a previously deleted name, remove from deletedPresets
+    std::string stem = fs::path(safeName).stem().string();
+    auto it = std::remove_if(sessionState.deletedPresets.begin(), sessionState.deletedPresets.end(),
+        [&](const std::string& d) {
+            return _stricmp(d.c_str(), stem.c_str()) == 0 || _stricmp(d.c_str(), safeName.c_str()) == 0;
+        });
+    sessionState.deletedPresets.erase(it, sessionState.deletedPresets.end());
+
     fs::path targetDir = GetPresetsDirPath();
     fs::create_directories(targetDir);
     fs::path targetPath = targetDir / safeName;
 
-    if (WritePresetFile(targetPath.string(), name, plugins, preOversamplingCount, preHeadroomCount)) {
+    if (WritePresetFile(targetPath.string(), name, plugins, preOversamplingCount, preHeadroomCount, oversampling, headroomDb, yellowThresholdDb)) {
         sessionState.lastPresetPath = targetPath.string();
         sessionState.preOversamplingCount = preOversamplingCount;
         sessionState.preHeadroomCount = preHeadroomCount;
+        sessionState.oversampling = oversampling;
+        sessionState.headroomDb = headroomDb;
+        sessionState.yellowThresholdDb = yellowThresholdDb;
         SaveSessionState();
         return true;
     }
     return false;
 }
 
-bool PresetManager::OverwritePreset(const std::string& filePath, const std::string& name, const std::vector<PluginPresetConfig>& plugins, int preOversamplingCount, int preHeadroomCount) {
+bool PresetManager::OverwritePreset(const std::string& filePath, const std::string& name, const std::vector<PluginPresetConfig>& plugins, int preOversamplingCount, int preHeadroomCount, const std::string& oversampling, double headroomDb, double yellowThresholdDb) {
     if (filePath.empty()) return false;
     std::string finalName = name;
     if (finalName.empty()) {
         finalName = fs::path(filePath).stem().string();
     }
-    if (WritePresetFile(filePath, finalName, plugins, preOversamplingCount, preHeadroomCount)) {
+    if (WritePresetFile(filePath, finalName, plugins, preOversamplingCount, preHeadroomCount, oversampling, headroomDb, yellowThresholdDb)) {
         sessionState.lastPresetPath = filePath;
         sessionState.preOversamplingCount = preOversamplingCount;
         sessionState.preHeadroomCount = preHeadroomCount;
+        sessionState.oversampling = oversampling;
+        sessionState.headroomDb = headroomDb;
+        sessionState.yellowThresholdDb = yellowThresholdDb;
         SaveSessionState();
         return true;
     }
@@ -319,14 +345,41 @@ bool PresetManager::OverwritePreset(const std::string& filePath, const std::stri
 }
 
 bool PresetManager::DeletePreset(const std::string& filePath) {
-    if (filePath.empty() || !fs::exists(filePath)) return false;
+    if (filePath.empty()) return false;
+    std::string filename = fs::path(filePath).filename().string();
+    std::string stem = fs::path(filePath).stem().string();
+
+    if (std::find(sessionState.deletedPresets.begin(), sessionState.deletedPresets.end(), stem) == sessionState.deletedPresets.end()) {
+        sessionState.deletedPresets.push_back(stem);
+    }
+    if (std::find(sessionState.deletedPresets.begin(), sessionState.deletedPresets.end(), filename) == sessionState.deletedPresets.end()) {
+        sessionState.deletedPresets.push_back(filename);
+    }
+
     std::error_code ec;
     bool res = fs::remove(filePath, ec);
-    if (res && sessionState.lastPresetPath == filePath) {
-        sessionState.lastPresetPath = GetDefaultPresetPath();
-        SaveSessionState();
+
+    auto exeDir = GetExecutableDir();
+    std::vector<fs::path> candidateDirs = {
+        fs::current_path() / "presets",
+        exeDir / "presets",
+        exeDir / ".." / "presets",
+        exeDir / ".." / ".." / ".." / ".." / ".." / "presets",
+        exeDir / ".." / ".." / ".." / ".." / ".." / ".." / "presets",
+        fs::path(GetPresetsDirPath())
+    };
+    for (const auto& dir : candidateDirs) {
+        fs::path p = dir / filename;
+        if (fs::exists(p, ec)) {
+            fs::remove(p, ec);
+        }
     }
-    return res;
+
+    if (sessionState.lastPresetPath == filePath) {
+        sessionState.lastPresetPath = GetDefaultPresetPath();
+    }
+    SaveSessionState();
+    return true;
 }
 
 std::vector<InstalledPluginInfo> PresetManager::ScanInstalledPlugins() {
@@ -449,13 +502,22 @@ std::vector<RackPreset> PresetManager::GetAvailablePresets() {
         fs::path mcToml = fs::path(appdata) / "musikcube" / "wasapiexclusive_vst.toml";
         std::error_code ec;
         if (fs::exists(mcToml, ec)) {
-            fs::path canon = fs::canonical(mcToml, ec);
-            if (!ec) {
-                checkedFilePaths.push_back(canon);
-                RackPreset p = LoadPreset(canon.string());
-                p.name = "wasapiexclusive_vst (Legacy Musikcube)";
-                seenPresetNames.push_back(p.name);
-                cachedPresets.push_back(p);
+            bool isDel = false;
+            for (const auto& d : sessionState.deletedPresets) {
+                if (_stricmp(d.c_str(), "wasapiexclusive_vst") == 0 || _stricmp(d.c_str(), "wasapiexclusive_vst.toml") == 0) {
+                    isDel = true;
+                    break;
+                }
+            }
+            if (!isDel) {
+                fs::path canon = fs::canonical(mcToml, ec);
+                if (!ec) {
+                    checkedFilePaths.push_back(canon);
+                    RackPreset p = LoadPreset(canon.string());
+                    p.name = "wasapiexclusive_vst (Legacy Musikcube)";
+                    seenPresetNames.push_back(p.name);
+                    cachedPresets.push_back(p);
+                }
             }
         }
         free(appdata);
@@ -465,6 +527,17 @@ std::vector<RackPreset> PresetManager::GetAvailablePresets() {
         std::error_code ec;
         for (const auto& entry : fs::directory_iterator(dir, ec)) {
             if (entry.is_regular_file(ec) && entry.path().extension() == ".toml") {
+                std::string fname = entry.path().filename().string();
+                std::string stem = entry.path().stem().string();
+                bool isDel = false;
+                for (const auto& d : sessionState.deletedPresets) {
+                    if (_stricmp(d.c_str(), stem.c_str()) == 0 || _stricmp(d.c_str(), fname.c_str()) == 0) {
+                        isDel = true;
+                        break;
+                    }
+                }
+                if (isDel) continue;
+
                 fs::path canonFile = fs::canonical(entry.path(), ec);
                 if (ec) canonFile = entry.path();
 
@@ -473,6 +546,15 @@ std::vector<RackPreset> PresetManager::GetAvailablePresets() {
 
                     RackPreset preset = LoadPreset(canonFile.string());
                     if (!preset.name.empty()) {
+                        bool nameDel = false;
+                        for (const auto& d : sessionState.deletedPresets) {
+                            if (_stricmp(d.c_str(), preset.name.c_str()) == 0) {
+                                nameDel = true;
+                                break;
+                            }
+                        }
+                        if (nameDel) continue;
+
                         // Avoid duplicate preset names if copies exist under different directory structures
                         if (std::find(seenPresetNames.begin(), seenPresetNames.end(), preset.name) == seenPresetNames.end()) {
                             seenPresetNames.push_back(preset.name);
