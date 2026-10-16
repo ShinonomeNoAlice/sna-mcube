@@ -719,6 +719,8 @@ void VstPlugin::UpdateTelemetry(float** outputs, int numSamples, int numChannels
 
 void VstPlugin::ResetMaxPeak() {
     telemetry.maxPeakDb.store(kSilenceDb, std::memory_order_relaxed);
+    telemetry.peakHoldDb.store(kSilenceDb, std::memory_order_relaxed);
+    telemetry.truePeakIspDb.store(kSilenceDb, std::memory_order_relaxed);
 }
 
 void VstPlugin::Process(float** inputs, float** outputs, int numSamples, int numChannels) {

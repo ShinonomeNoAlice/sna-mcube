@@ -771,6 +771,8 @@ void RackTui::ProcessInput(int ch) {
         }
     } else if (ch == 'r' || ch == 'R') {
         if (chain) chain->ResetAllMaxPeaks();
+        touchwin(stdscr);
+        Render();
     }
 }
 
@@ -1161,7 +1163,7 @@ void RackTui::DrawStatusLine(int curY, int width) {
     ThemeEngine::Instance().RemoveAttr(stdscr, stateRole);
 
     ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextNormal);
-    wprintw(stdscr, " (%.1fk -> %.1fk) | DSP: %.1f%% | Underruns: %u | MMCSS: Pro Audio | %d FPS",
+    wprintw(stdscr, " (%.1fk -> %.1fk) | DSP: %6.2f%% | Underruns: %u | MMCSS: Pro Audio | %d FPS",
             inK, dacK, dsp, underruns, static_cast<int>(std::round(currentFps)));
     ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextNormal);
 }
