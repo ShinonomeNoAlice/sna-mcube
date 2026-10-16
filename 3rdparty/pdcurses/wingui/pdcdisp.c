@@ -228,7 +228,7 @@ static LOGFONT PDC_get_logical_font( const int font_idx)
     lf.lfWeight = ((font_idx & 1) ? FW_EXTRABOLD : FW_NORMAL);
     lf.lfItalic = ((font_idx & 2) ? TRUE : FALSE);
     lf.lfCharSet = DEFAULT_CHARSET;
-    lf.lfQuality = CLEARTYPE_NATURAL_QUALITY;
+    lf.lfQuality = ANTIALIASED_QUALITY;
     lf.lfOutPrecision = OUT_TT_PRECIS;
     return( lf);
 }

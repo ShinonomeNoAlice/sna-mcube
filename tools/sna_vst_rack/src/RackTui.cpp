@@ -1167,6 +1167,8 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
     for (size_t r = 0; r < cachedDisplayRows.size() && (rowY < curY + panelH - 1); ++r, ++rowY) {
         const auto& dRow = cachedDisplayRows[r];
 
+        touchline(stdscr, rowY, 1);
+
         // Clear row content between borders
         mvwprintw(stdscr, rowY, 2, "%*s", panelW - 3, "");
 
