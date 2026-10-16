@@ -30,7 +30,8 @@ enum class ModalType {
     HeadroomPicker,
     LogViewer,
     AddPluginPicker,
-    ConfirmDeletePrompt
+    ConfirmDeletePrompt,
+    NumericInputPrompt
 };
 
 struct RackDisplayRow {
@@ -82,6 +83,7 @@ private:
     void RenderLogViewerModal(int width, int height);
     void RenderAddPluginModal(int width, int height);
     void RenderConfirmDeleteModal(int width, int height);
+    void RenderNumericInputModal(int width, int height);
 
     void DrawBox(WINDOW* win, int startY, int startX, int h, int w, const std::string& title, ColorRole borderRole);
 
@@ -108,6 +110,8 @@ private:
     std::string confirmTargetName;
     std::string confirmTargetPath;
     size_t confirmTargetPluginIndex = 0;
+
+    enum class NumericInputTarget { None, HeadroomGain, YellowThreshold } numericInputTarget = NumericInputTarget::None;
 
     double lastActiveHeadroomDb = -1.0;
     std::string lastActiveOversamplingMode = "Max (Integer Scaling)";
