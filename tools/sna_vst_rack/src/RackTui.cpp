@@ -3,6 +3,8 @@
 #include <sstream>
 #include <iomanip>
 #include <algorithm>
+#include <ranges>
+#include <array>
 #include <dwmapi.h>
 
 #if defined(PDCURSES_WINGUI) && !defined(PDCURSES_WINCON)
@@ -1195,8 +1197,8 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
     }
 
     int rowY = curY + 2;
-    for (size_t r = 0; r < cachedDisplayRows.size() && (rowY < curY + panelH - 1); ++r, ++rowY) {
-        const auto& dRow = cachedDisplayRows[r];
+    for (auto [r, dRow] : std::views::enumerate(cachedDisplayRows)) {
+        if (rowY >= curY + panelH - 1) break;
 
         touchline(stdscr, rowY, 1);
 
@@ -1209,7 +1211,10 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
         if (dRow.type == RackDisplayRow::Plugin) {
             size_t i = dRow.pluginIndex;
             auto* plugin = chain ? chain->GetPlugin(i) : nullptr;
-            if (!plugin) continue;
+            if (!plugin) {
+                ++rowY;
+                continue;
+            }
 
             // 1. Marker and Index (both separated cleanly)
             if (isSel) {
@@ -1265,8 +1270,9 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
             if (maxPeak > -144.0f) sprintf_s(maxBuf, "%+5.1f dB", maxPeak); else strcpy_s(maxBuf, " ....   ");
 
             ThemeEngine::Instance().ApplyAttr(stdscr, isSel ? ColorRole::TextHighlight : ColorRole::TextDim);
-            mvwprintw(stdscr, rowY, colPeak, "%s", peakBuf);
-            mvwprintw(stdscr, rowY, colRms, "%s", rmsBuf);
+            for (auto [col, buf] : std::views::zip(std::array{ colPeak, colRms }, std::array{ peakBuf, rmsBuf })) {
+                mvwprintw(stdscr, rowY, col, "%s", buf);
+            }
             ThemeEngine::Instance().RemoveAttr(stdscr, isSel ? ColorRole::TextHighlight : ColorRole::TextDim);
 
             // 5. Level Meter
@@ -1346,6 +1352,7 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
             }
             ThemeEngine::Instance().RemoveAttr(stdscr, stageRole);
         }
+        ++rowY;
     }
 
     curY += panelH;
@@ -1536,18 +1543,19 @@ void RackTui::RenderPresetModal(int width, int height) {
 
     DrawBox(stdscr, startY, startX, modalH, modalW, " Presets ", ColorRole::BorderActive);
 
-    for (size_t i = 0; i < presets.size() && (static_cast<int>(i) < modalH - 4); ++i) {
+    for (auto [i, preset] : std::views::enumerate(presets)) {
+        if (static_cast<int>(i) >= modalH - 4) break;
         int rY = startY + 2 + static_cast<int>(i);
         bool isSel = (static_cast<int>(i) == modalSelectedIndex);
         activeModalRowRegions.push_back({ rY, static_cast<int>(i) });
 
         if (isSel) {
             ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextHighlight);
-            mvwprintw(stdscr, rY, startX + 3, "> %s", presets[i].name.c_str());
+            mvwprintw(stdscr, rY, startX + 3, "> %s", preset.name.c_str());
             ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextHighlight);
         } else {
             ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextNormal);
-            mvwprintw(stdscr, rY, startX + 3, "  %s", presets[i].name.c_str());
+            mvwprintw(stdscr, rY, startX + 3, "  %s", preset.name.c_str());
             ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextNormal);
         }
     }
@@ -1594,20 +1602,20 @@ void RackTui::RenderPluginManagerModal(int width, int height) {
         "[w] Save Rack (Bake into Active Preset TOML)"
     };
 
-    for (size_t i = 0; i < options.size(); ++i) {
+    for (auto [i, opt] : std::views::enumerate(options)) {
         int rY = startY + 2 + static_cast<int>(i);
         bool isSel = (static_cast<int>(i) == modalSelectedIndex);
         activeModalRowRegions.push_back({ rY, static_cast<int>(i) });
 
         if (isSel) {
             ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextHighlight);
-            mvwprintw(stdscr, rY, startX + 3, "> %s", options[i].c_str());
+            mvwprintw(stdscr, rY, startX + 3, "> %s", opt.c_str());
             ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextHighlight);
         } else {
             bool disabled = (i == 1 && !canDelete);
             ColorRole role = disabled ? ColorRole::TextDim : ColorRole::TextNormal;
             ThemeEngine::Instance().ApplyAttr(stdscr, role);
-            mvwprintw(stdscr, rY, startX + 3, "  %s", options[i].c_str());
+            mvwprintw(stdscr, rY, startX + 3, "  %s", opt.c_str());
             ThemeEngine::Instance().RemoveAttr(stdscr, role);
         }
     }
@@ -1635,18 +1643,19 @@ void RackTui::RenderThemeModal(int width, int height) {
 
     DrawBox(stdscr, startY, startX, modalH, modalW, "select theme", ColorRole::BorderActive);
 
-    for (size_t i = 0; i < themes.size() && (static_cast<int>(i) < modalH - 3); ++i) {
+    for (auto [i, theme] : std::views::enumerate(themes)) {
+        if (static_cast<int>(i) >= modalH - 3) break;
         int rY = startY + 2 + static_cast<int>(i);
         bool isSel = (static_cast<int>(i) == modalSelectedIndex);
         activeModalRowRegions.push_back({ rY, static_cast<int>(i) });
 
         if (isSel) {
             ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextHighlight);
-            mvwprintw(stdscr, rY, startX + 3, "> %s", themes[i].c_str());
+            mvwprintw(stdscr, rY, startX + 3, "> %s", theme.c_str());
             ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextHighlight);
         } else {
             ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextNormal);
-            mvwprintw(stdscr, rY, startX + 3, "  %s", themes[i].c_str());
+            mvwprintw(stdscr, rY, startX + 3, "  %s", theme.c_str());
             ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextNormal);
         }
     }
@@ -1787,13 +1796,14 @@ void RackTui::RenderDevicePickerModal(int width, int height) {
 
     std::string curDevId = RackAudioEngine::Instance().GetCurrentDeviceId();
 
-    for (size_t i = 0; i < devices.size() && (static_cast<int>(i) < modalH - 4); ++i) {
+    for (auto [i, dev] : std::views::enumerate(devices)) {
+        if (static_cast<int>(i) >= modalH - 4) break;
         int rY = startY + 2 + static_cast<int>(i);
         bool isSel = (static_cast<int>(i) == modalSelectedIndex);
-        bool isCurrent = (!curDevId.empty() && devices[i].id == curDevId);
+        bool isCurrent = (!curDevId.empty() && dev.id == curDevId);
         activeModalRowRegions.push_back({ rY, static_cast<int>(i) });
 
-        std::string dName = devices[i].name;
+        std::string dName = dev.name;
         if (dName.length() > 50) dName = dName.substr(0, 47) + "...";
         if (isCurrent) dName += " (Active)";
 
@@ -1863,13 +1873,14 @@ void RackTui::RenderSoxrModal(int width, int height) {
 
     std::string curMode = RackAudioEngine::Instance().GetOversamplingMode();
 
-    for (size_t i = 0; i < osModes.size() && (static_cast<int>(i) < modalH - 3); ++i) {
+    for (auto [i, mode] : std::views::enumerate(osModes)) {
+        if (static_cast<int>(i) >= modalH - 3) break;
         int rY = startY + 2 + static_cast<int>(i);
         bool isSel = (static_cast<int>(i) == modalSelectedIndex);
-        bool isCurrent = (osModes[i] == curMode);
+        bool isCurrent = (mode == curMode);
         activeModalRowRegions.push_back({ rY, static_cast<int>(i) });
 
-        std::string label = osModes[i];
+        std::string label = mode;
         if (isCurrent) label += " (Active)";
 
         if (isSel) {
@@ -1916,17 +1927,18 @@ void RackTui::RenderHeadroomModal(int width, int height) {
         }
     }
 
-    for (size_t i = 0; i < headroomOptions.size() && (static_cast<int>(i) < modalH - 4); ++i) {
+    for (auto [i, opt] : std::views::enumerate(headroomOptions)) {
+        if (static_cast<int>(i) >= modalH - 4) break;
         int rY = startY + 2 + static_cast<int>(i);
         bool isSel = (static_cast<int>(i) == modalSelectedIndex);
-        bool isCurrent = (!isCustomActive && std::abs(headroomOptions[i] - curDb) < 0.01);
+        bool isCurrent = (!isCustomActive && std::abs(opt - curDb) < 0.01);
         activeModalRowRegions.push_back({ rY, static_cast<int>(i) });
 
         char label[48];
-        if (headroomOptions[i] == 0.0) {
+        if (opt == 0.0) {
             sprintf_s(label, "0.0 dB (Bypass / None)%s", isCurrent ? " (Active)" : "");
         } else {
-            sprintf_s(label, "%.1f dB%s", headroomOptions[i], isCurrent ? " (Active)" : "");
+            sprintf_s(label, "%.1f dB%s", opt, isCurrent ? " (Active)" : "");
         }
 
         if (isSel) {
