@@ -69,6 +69,41 @@
 #define PREF_SOXR_CUSTOM_DOUBLE_PRECISION "soxr_custom_double_precision"
 
 
+namespace sna {
+#if defined(__cpp_lib_out_ptr) && __cpp_lib_out_ptr >= 202102L
+using std::out_ptr;
+#else
+template <typename Smart, typename Pointer = void*>
+class OutPtrAdapter {
+public:
+    explicit OutPtrAdapter(Smart& smart) noexcept : m_smart(smart), m_ptr(nullptr) {}
+    ~OutPtrAdapter() {
+        if constexpr (std::is_pointer_v<Smart>) {
+            m_smart = static_cast<Smart>(m_ptr);
+        } else {
+            m_smart.reset(static_cast<typename Smart::pointer>(m_ptr));
+        }
+    }
+    OutPtrAdapter(const OutPtrAdapter&) = delete;
+    OutPtrAdapter& operator=(const OutPtrAdapter&) = delete;
+
+    operator void**() noexcept { return &m_ptr; }
+    template <typename T>
+    operator T**() noexcept { return reinterpret_cast<T**>(&m_ptr); }
+
+private:
+    Smart& m_smart;
+    void* m_ptr;
+};
+
+template <typename Smart>
+auto out_ptr(Smart& smart) noexcept {
+    return OutPtrAdapter<Smart>(smart);
+}
+#endif
+} // namespace sna
+using sna::out_ptr;
+
 using Lock = std::unique_lock<std::recursive_mutex>;
 musik::core::sdk::IPreferences* prefs = nullptr;
 musik::core::sdk::IDebug* debug = nullptr;
@@ -1037,7 +1072,7 @@ IDeviceList* WasapiExclusiveOut::GetDeviceList() {
         NULL,
         CLSCTX_ALL,
         __uuidof(IMMDeviceEnumerator),
-        (void**) &deviceEnumerator);
+        out_ptr(deviceEnumerator));
 
     if (hr == S_OK) {
         hr = deviceEnumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &deviceCollection);
@@ -1160,7 +1195,7 @@ bool WasapiExclusiveOut::InitializeAudioClient() {
                 NULL,
                 CLSCTX_ALL,
                 __uuidof(IMMDeviceEnumerator),
-                (void**)&this->enumerator);
+                out_ptr(this->enumerator));
 
             if (result != S_OK) {
                 LogDebug("CoCreateInstance MMDeviceEnumerator failed, HRESULT=" + std::to_string(result));
@@ -1189,7 +1224,7 @@ bool WasapiExclusiveOut::InitializeAudioClient() {
                 LogDebug("Preferred device selected by ID: " + utf16to8(idPtr));
                 CoTaskMemFree(idPtr);
             }
-            if ((result = preferredDevice->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&this->audioClient)) == S_OK) {
+            if ((result = preferredDevice->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, out_ptr(this->audioClient))) == S_OK) {
                 preferredDeviceOk = true;
                 this->device = preferredDevice;
                 LogDebug("Activated IAudioClient on preferred device successfully");
@@ -1209,7 +1244,7 @@ bool WasapiExclusiveOut::InitializeAudioClient() {
             }
             LogDebug("Fallback to default audio endpoint selected");
 
-            if ((result = this->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&this->audioClient)) != S_OK) {
+            if ((result = this->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, out_ptr(this->audioClient))) != S_OK) {
                 LogDebug("IAudioClient activation on default device failed, HRESULT=" + std::to_string(result));
                 return false;
             }
@@ -1239,7 +1274,7 @@ HRESULT WasapiExclusiveOut::InitializeAudioClientWithEvent(
         this->audioClient = nullptr;
     }
 
-    HRESULT hr = this->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&this->audioClient);
+    HRESULT hr = this->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, out_ptr(this->audioClient));
     if (FAILED(hr)) {
         LogWarning("[Init] IAudioClient activation failed: " + HresultToString(hr));
         return hr;
@@ -1266,7 +1301,7 @@ HRESULT WasapiExclusiveOut::InitializeAudioClientWithEvent(
             this->audioClient->Release();
             this->audioClient = nullptr;
 
-            hr = this->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&this->audioClient);
+            hr = this->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, out_ptr(this->audioClient));
             if (SUCCEEDED(hr)) {
                 hr = this->audioClient->Initialize(
                     AUDCLNT_SHAREMODE_EXCLUSIVE,
@@ -1330,7 +1365,7 @@ HRESULT WasapiExclusiveOut::InitializeAudioClientPolling(
         this->audioClient = nullptr;
     }
 
-    HRESULT hr = this->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&this->audioClient);
+    HRESULT hr = this->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, out_ptr(this->audioClient));
     if (FAILED(hr)) {
         LogWarning("[Init] IAudioClient activation failed: " + HresultToString(hr));
         return hr;
@@ -1702,7 +1737,7 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
                     if (result == S_OK) {
                         // Verify format support with trial test Initialize
                         IAudioClient* testClient = nullptr;
-                        if (this->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&testClient) == S_OK) {
+                        if (this->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, out_ptr(testClient)) == S_OK) {
                             HRESULT initHr = testClient->Initialize(
                                 AUDCLNT_SHAREMODE_EXCLUSIVE,
                                 AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
@@ -1719,7 +1754,7 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
                                     testClient->Release();
                                     testClient = nullptr;
 
-                                    if (this->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&testClient) == S_OK) {
+                                    if (this->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, out_ptr(testClient)) == S_OK) {
                                         initHr = testClient->Initialize(
                                             AUDCLNT_SHAREMODE_EXCLUSIVE,
                                             AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
@@ -1737,7 +1772,7 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
                                     testClient->Release();
                                     testClient = nullptr;
                                 }
-                                if (this->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&testClient) == S_OK) {
+                                if (this->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, out_ptr(testClient)) == S_OK) {
                                     initHr = testClient->Initialize(
                                         AUDCLNT_SHAREMODE_EXCLUSIVE,
                                         0,
@@ -1840,11 +1875,11 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
         this->recentOutputBuffer.reserve(this->maxRecentBytes + (this->waveFormat.Format.nBlockAlign * 4096));
     }
 
-    if ((result = this->audioClient->GetService(__uuidof(IAudioRenderClient), (void**) &this->renderClient)) != S_OK) {
+    if ((result = this->audioClient->GetService(__uuidof(IAudioRenderClient), out_ptr(this->renderClient))) != S_OK) {
         return false;
     }
 
-    if ((result = this->audioClient->GetService(__uuidof(IAudioClock), (void**) &this->audioClock)) != S_OK) {
+    if ((result = this->audioClient->GetService(__uuidof(IAudioClock), out_ptr(this->audioClock))) != S_OK) {
         return false;
     }
 
