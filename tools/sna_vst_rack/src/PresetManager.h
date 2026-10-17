@@ -2,7 +2,7 @@
 
 #include <string>
 #include <vector>
-#include <map>
+#include <flat_map>
 #include <compare>
 
 struct PluginPresetConfig {
@@ -57,7 +57,7 @@ struct SessionState {
     int preOversamplingCount = 0;
     int preHeadroomCount = -1;
     std::vector<std::string> deletedPresets;
-    std::map<std::string, PluginRuntimeState> pluginStates;
+    std::flat_map<std::string, PluginRuntimeState> pluginStates;
 };
 
 class PresetManager {
