@@ -8,7 +8,10 @@
 #include <chrono>
 #include <cmath>
 #include <numbers>
+#include <stacktrace>
+#include <format>
 #include <shlobj.h>
+#pragma comment(lib, "dbghelp.lib")
 
 #include "public.sdk/source/vst/hosting/hostclasses.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
@@ -729,6 +732,37 @@ void VstPlugin::ResetMaxPeak() {
     telemetry.truePeakIspDb.store(kSilenceDb, std::memory_order_relaxed);
 }
 
+static int FilterVstException(unsigned int code, struct _EXCEPTION_POINTERS* ep, const char* pluginName) {
+    void* faultAddress = nullptr;
+    if (ep && ep->ExceptionRecord) {
+        faultAddress = ep->ExceptionRecord->ExceptionAddress;
+    }
+
+    try {
+        auto trace = std::stacktrace::current();
+        std::string traceStr = std::to_string(trace);
+        std::string msg = std::format(
+            "CRASH DETECTED in VST3 plugin '{}': SEH exception code 0x{:08X} at fault address {:p}\nStacktrace:\n{}",
+            pluginName ? pluginName : "Unknown", code, faultAddress, traceStr
+        );
+        LogError(msg);
+    } catch (...) {
+        LogError("CRASH DETECTED in VST3 plugin: failed to capture stacktrace");
+    }
+
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+static bool SafeVstProcess(Steinberg::Vst::IAudioProcessor* proc, Steinberg::Vst::ProcessData& data, const char* pluginName) {
+    __try {
+        proc->process(data);
+        return true;
+    }
+    __except (FilterVstException(GetExceptionCode(), GetExceptionInformation(), pluginName)) {
+        return false;
+    }
+}
+
 void VstPlugin::Process(float** inputs, float** outputs, int numSamples, int numChannels) {
     if (!isLoaded || isBypassed.load() || !processor || isAttachingView) {
         if (inputs && outputs && inputs != outputs) {
@@ -817,7 +851,20 @@ void VstPlugin::Process(float** inputs, float** outputs, int numSamples, int num
     ParameterChangesHelper outputChanges;
     data.outputParameterChanges = &outputChanges;
 
-    processor->process(data);
+    bool ok = SafeVstProcess(processor, data, vstName.c_str());
+    if (!ok) {
+        isBypassed.store(true);
+        LogWarning(std::format("VST3 plugin '{}' crashed during process() and has been automatically bypassed.", vstName));
+        if (inputs && outputs && inputs != outputs) {
+            for (int c = 0; c < numChannels; ++c) {
+                if (inputs[c] && outputs[c]) {
+                    memcpy(outputs[c], inputs[c], numSamples * sizeof(float));
+                }
+            }
+        }
+        UpdateTelemetry(outputs, numSamples, numChannels);
+        return;
+    }
 
     if (outputChanges.getParameterCount() > 0) {
         std::lock_guard<std::mutex> lock(outputParamMutex);

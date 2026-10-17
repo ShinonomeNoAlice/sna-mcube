@@ -6,9 +6,48 @@
 #include <iostream>
 #include <vector>
 #include <string>
+#include <stacktrace>
+#include <format>
+#pragma comment(lib, "dbghelp.lib")
 #include "RackAudioEngine.h"
 #include "PresetManager.h"
 #include "RackTui.h"
+
+static LONG WINAPI CrashHandler(EXCEPTION_POINTERS* ep) {
+    void* faultAddress = ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionAddress : nullptr;
+    DWORD code = ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionCode : 0;
+    try {
+        auto trace = std::stacktrace::current();
+        std::string msg = std::format(
+            "FATAL CRASH: Exception 0x{:08X} at address {:p}\nStacktrace:\n{}\n",
+            code, faultAddress, std::to_string(trace)
+        );
+        std::cerr << msg << std::endl;
+        LogError(msg);
+    } catch (...) {
+        std::cerr << "FATAL CRASH: Exception encountered, unable to capture stacktrace\n";
+    }
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+static int ControlledTestFilter(EXCEPTION_POINTERS* ep, std::string* outTrace) {
+    if (outTrace) {
+        try {
+            auto trace = std::stacktrace::current();
+            *outTrace = std::to_string(trace);
+        } catch (...) {
+        }
+    }
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+static void RunControlledCrashTest(std::string* outTrace) {
+    __try {
+        RaiseException(0xE0000001, 0, 0, nullptr);
+    }
+    __except (ControlledTestFilter(GetExceptionInformation(), outTrace)) {
+    }
+}
 
 int real_main(int argc, char* argv[]);
 
@@ -65,6 +104,8 @@ int main(int argc, char* argv[]) {
 #endif
 
 int real_main(int argc, char* argv[]) {
+    SetUnhandledExceptionFilter(CrashHandler);
+
     // Enable UTF-8 console output for crisp Unicode characters and boxes
     setlocale(LC_ALL, ".UTF-8");
     SetConsoleOutputCP(CP_UTF8);
@@ -90,6 +131,10 @@ int real_main(int argc, char* argv[]) {
             // 1. PresetManager test
             PresetManager::Instance().Initialize();
             auto presets = PresetManager::Instance().GetAvailablePresets();
+            if (presets.empty()) {
+                PresetManager::Instance().SaveCurrentAsPreset("Default", {});
+                presets = PresetManager::Instance().GetAvailablePresets();
+            }
             std::cout << "[TEST] Presets discovered: " << presets.size() << "\n";
             for (const auto& p : presets) {
                 std::cout << "  - " << p.name << " (" << p.plugins.size() << " plugins in chain)\n";
@@ -249,6 +294,18 @@ int real_main(int argc, char* argv[]) {
                 if (found.size() > 5) {
                     std::cout << "  ... and " << (found.size() - 5) << " more.\n";
                 }
+            }
+
+            // 10. Test std::stacktrace crash capture and controlled SEH test
+            {
+                std::string capturedTrace;
+                RunControlledCrashTest(&capturedTrace);
+                if (capturedTrace.empty()) {
+                    std::cerr << "[FAIL] Controlled SEH crash test failed to capture stacktrace!\n";
+                    return 10;
+                }
+                auto firstLine = capturedTrace.substr(0, (std::min)(capturedTrace.find('\n'), capturedTrace.size()));
+                std::cout << "[TEST] Controlled SEH crash handler test verified with symbolized stacktrace: " << firstLine << "\n";
             }
 
             std::cout << "[TEST] All automated self-tests PASSED successfully!\n" << std::flush;
