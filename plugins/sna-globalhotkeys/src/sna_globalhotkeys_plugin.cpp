@@ -10,14 +10,26 @@
 #include <filesystem>
 #include <cctype>
 #include <string>
+#include <string_view>
+
+static constexpr DWORD KEY_PRESSED_MASK = 0x8000;
+static constexpr std::string_view PLAYBACK_STOP_KEY = "\"playback_stop\"";
+
+struct HotkeyConfig {
+    char stopChar{ 'X' };
+    bool needCtrl{ true };
+    bool needAlt{ false };
+};
 
 static HHOOK g_hook = nullptr;
 static HMODULE g_hModule = nullptr;
 static musik::core::sdk::IPlaybackService* g_playback = nullptr;
 static std::atomic<int> g_consecutiveStops{0};
-static char g_stopChar = 'X';
-static bool g_stopNeedCtrl = true;
-static bool g_stopNeedAlt = false;
+static HotkeyConfig g_stopHotkey = {
+    .stopChar = 'X',
+    .needCtrl = true,
+    .needAlt = false
+};
 static bool g_swallowingMediaKey = false;
 
 static void LoadStopHotkey() {
@@ -25,33 +37,38 @@ static void LoadStopHotkey() {
     size_t len = 0;
     if (_dupenv_s(&appdata, &len, "APPDATA") == 0 && appdata != nullptr) {
         std::filesystem::path p = std::filesystem::path(appdata) / "musikcube" / "hotkeys.json";
+        free(appdata);
         std::ifstream ifs(p);
         if (ifs.is_open()) {
             std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-            size_t pos = content.find("\"playback_stop\"");
-            if (pos != std::string::npos) {
-                size_t colon = content.find(':', pos);
-                if (colon != std::string::npos) {
-                    size_t q1 = content.find('\"', colon);
-                    if (q1 != std::string::npos) {
-                        size_t q2 = content.find('\"', q1 + 1);
-                        if (q2 != std::string::npos) {
-                            std::string val = content.substr(q1 + 1, q2 - q1 - 1);
-                            if (val.size() >= 2 && val[0] == '^') {
-                                g_stopNeedCtrl = true;
-                                g_stopNeedAlt = false;
-                                g_stopChar = static_cast<char>(toupper(static_cast<unsigned char>(val[1])));
-                            } else if (val.size() >= 3 && (val.substr(0, 2) == "M-" || val.substr(0, 2) == "m-")) {
-                                g_stopNeedCtrl = false;
-                                g_stopNeedAlt = true;
-                                g_stopChar = static_cast<char>(toupper(static_cast<unsigned char>(val[2])));
+            std::string_view sv(content);
+            size_t pos = sv.find(PLAYBACK_STOP_KEY);
+            if (pos != std::string_view::npos) {
+                size_t colon = sv.find(':', pos + PLAYBACK_STOP_KEY.size());
+                if (colon != std::string_view::npos) {
+                    size_t q1 = sv.find('\"', colon);
+                    if (q1 != std::string_view::npos) {
+                        size_t q2 = sv.find('\"', q1 + 1);
+                        if (q2 != std::string_view::npos) {
+                            std::string_view val = sv.substr(q1 + 1, q2 - q1 - 1);
+                            if (val.starts_with('^') && val.size() >= 2) {
+                                g_stopHotkey = {
+                                    .stopChar = static_cast<char>(std::toupper(static_cast<unsigned char>(val[1]))),
+                                    .needCtrl = true,
+                                    .needAlt = false
+                                };
+                            } else if (val.size() >= 3 && (val.starts_with("M-") || val.starts_with("m-"))) {
+                                g_stopHotkey = {
+                                    .stopChar = static_cast<char>(std::toupper(static_cast<unsigned char>(val[2]))),
+                                    .needCtrl = false,
+                                    .needAlt = true
+                                };
                             }
                         }
                     }
                 }
             }
         }
-        free(appdata);
     }
 }
 
@@ -111,9 +128,9 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int code, WPARAM wParam, LPARAM lPa
         }
 
         if (isKeyDown) {
-            bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
-            bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-            bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+            bool shift = (GetAsyncKeyState(VK_SHIFT) & KEY_PRESSED_MASK) != 0;
+            bool ctrl = (GetAsyncKeyState(VK_CONTROL) & KEY_PRESSED_MASK) != 0;
+            bool alt = (GetAsyncKeyState(VK_MENU) & KEY_PRESSED_MASK) != 0;
 
             // ── Hardware media control buttons (global) ─────────────────────
             if (isMediaKey) {
@@ -146,9 +163,9 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int code, WPARAM wParam, LPARAM lPa
             DWORD pid = 0;
             GetWindowThreadProcessId(fg, &pid);
             if (pid == GetCurrentProcessId()) {
-                bool matchesCtrl = (!g_stopNeedCtrl && !ctrl) || (g_stopNeedCtrl && ctrl);
-                bool matchesAlt = (!g_stopNeedAlt && !alt) || (g_stopNeedAlt && alt);
-                DWORD targetVk = static_cast<DWORD>(toupper(static_cast<unsigned char>(g_stopChar)));
+                bool matchesCtrl = (!g_stopHotkey.needCtrl && !ctrl) || (g_stopHotkey.needCtrl && ctrl);
+                bool matchesAlt = (!g_stopHotkey.needAlt && !alt) || (g_stopHotkey.needAlt && alt);
+                DWORD targetVk = static_cast<DWORD>(std::toupper(static_cast<unsigned char>(g_stopHotkey.stopChar)));
 
                 if (matchesCtrl && matchesAlt && !shift && p->vkCode == targetVk) {
                     HandleTwoStepStop();
@@ -157,8 +174,8 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int code, WPARAM wParam, LPARAM lPa
             }
 
             // ── Traditional Ctrl+Alt hotkeys from upstream (optional fallback) ──
-            short rctrl = GetAsyncKeyState(VK_RCONTROL) & 0x8000;
-            short ralt = GetAsyncKeyState(VK_RMENU) & 0x8000;
+            short rctrl = GetAsyncKeyState(VK_RCONTROL) & KEY_PRESSED_MASK;
+            short ralt = GetAsyncKeyState(VK_RMENU) & KEY_PRESSED_MASK;
             if (rctrl && ralt) {
                 switch (p->vkCode) {
                     case VK_F1:
