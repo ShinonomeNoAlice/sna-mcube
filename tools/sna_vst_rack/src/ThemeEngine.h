@@ -11,7 +11,7 @@
 
 #include <string>
 #include <vector>
-#include <map>
+#include <flat_map>
 
 enum class ColorRole : int {
     Background = 0,
@@ -44,7 +44,7 @@ struct ColorDef {
 struct ThemeDefinition {
     std::string name;
     std::string author;
-    std::map<ColorRole, ColorDef> colors;
+    std::flat_map<ColorRole, ColorDef> colors;
 };
 
 class ThemeEngine {
@@ -70,7 +70,7 @@ private:
     void SetupCursesPalette();
 
     std::string currentThemeName = "Dark Modern";
-    std::map<std::string, ThemeDefinition> availableThemes;
+    std::flat_map<std::string, ThemeDefinition> availableThemes;
     short pairMap[static_cast<int>(ColorRole::Count)] = {0};
     bool canChangeColors = false;
 };

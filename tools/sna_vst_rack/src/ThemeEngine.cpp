@@ -3,6 +3,8 @@
 #include <filesystem>
 #include <sstream>
 #include <iomanip>
+#include <ranges>
+#include <utility>
 
 namespace fs = std::filesystem;
 
@@ -34,6 +36,8 @@ ThemeEngine::ThemeEngine() {
 }
 
 void ThemeEngine::RegisterBuiltinThemes() {
+    using enum ColorRole;
+
     // 0. Dark Modern (default, matching polished ASCII mock)
     ThemeDefinition darkModern;
     darkModern.name = "Dark Modern";
@@ -198,6 +202,7 @@ void ThemeEngine::Initialize() {
 }
 
 void ThemeEngine::SetupCursesPalette() {
+    using enum ColorRole;
     auto it = availableThemes.find(currentThemeName);
     if (it == availableThemes.end()) {
         it = availableThemes.begin();
@@ -212,7 +217,7 @@ void ThemeEngine::SetupCursesPalette() {
     // Color 17 + r: Role foreground colors
     // Color 17 + Count: Selection text color
     short bgId = COLOR_BLACK;
-    auto bgIt = theme.colors.find(ColorRole::Background);
+    auto bgIt = theme.colors.find(Background);
     if (bgIt != theme.colors.end()) {
         if (this->canChangeColors) {
             bgId = 16;
@@ -223,7 +228,7 @@ void ThemeEngine::SetupCursesPalette() {
     short colorOffset = 17;
     short pairIndex = 1;
 
-    for (int r = 0; r < static_cast<int>(ColorRole::Count); ++r) {
+    for (int r = 0; r < std::to_underlying(Count); ++r) {
         ColorRole role = static_cast<ColorRole>(r);
         auto colIt = theme.colors.find(role);
         if (colIt == theme.colors.end()) continue;
@@ -235,9 +240,9 @@ void ThemeEngine::SetupCursesPalette() {
         }
 
         short p = pairIndex++;
-        if (role == ColorRole::SelectionBar) {
+        if (role == SelectionBar) {
             // For SelectionBar, invert: text is foreground, bar color is background
-            auto selTextIt = theme.colors.find(ColorRole::SelectionText);
+            auto selTextIt = theme.colors.find(SelectionText);
             short selTextId = (selTextIt != theme.colors.end()) ? selTextIt->second.ansiIndex : COLOR_BLACK;
             if (this->canChangeColors && selTextIt != theme.colors.end()) {
                 selTextId = colorOffset++;
@@ -252,7 +257,7 @@ void ThemeEngine::SetupCursesPalette() {
     }
 
     // Set stdscr default background to TextNormal pair so entire window has theme background
-    short defaultPair = pairMap[static_cast<int>(ColorRole::TextNormal)];
+    short defaultPair = pairMap[std::to_underlying(TextNormal)];
     if (defaultPair > 0) {
         bkgd(COLOR_PAIR(defaultPair) | ' ');
         wbkgd(stdscr, COLOR_PAIR(defaultPair) | ' ');
@@ -275,16 +280,13 @@ void ThemeEngine::SetTheme(const std::string& themeName) {
 }
 
 std::vector<std::string> ThemeEngine::GetAvailableThemes() const {
-    std::vector<std::string> list;
-    for (const auto& kv : availableThemes) {
-        list.push_back(kv.first);
-    }
-    return list;
+    return availableThemes | std::views::keys | std::ranges::to<std::vector>();
 }
 
 chtype ThemeEngine::GetAttr(ColorRole role) const {
-    int idx = static_cast<int>(role);
-    if (idx >= 0 && idx < static_cast<int>(ColorRole::Count)) {
+    using enum ColorRole;
+    int idx = std::to_underlying(role);
+    if (idx >= 0 && idx < std::to_underlying(Count)) {
         return COLOR_PAIR(pairMap[idx]);
     }
     return A_NORMAL;
