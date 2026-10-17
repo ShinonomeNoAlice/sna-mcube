@@ -6,6 +6,7 @@
 
 #include <vector>
 #include <map>
+#include <flat_map>
 #include <string>
 #include <memory>
 #include <atomic>
@@ -145,7 +146,7 @@ private:
     std::vector<ParamChange> pendingParamChanges;
 
     std::mutex outputParamMutex;
-    std::map<Steinberg::Vst::ParamID, Steinberg::Vst::ParamValue> latestOutputParams;
+    std::flat_map<Steinberg::Vst::ParamID, Steinberg::Vst::ParamValue> latestOutputParams;
 
     int orderIndex = 0;
     std::string customTitle;
@@ -187,7 +188,7 @@ public:
     VstPlugin* GetPlugin(size_t index);
     std::string GetCurrentPresetName() const { return currentPresetName; }
 
-    HWND GetMsgHwnd() const { return msgHwnd; }
+    HWND GetMsgHwnd() const { return msgHwnd.load(std::memory_order_acquire); }
 
 private:
     void WatchThread();
@@ -199,10 +200,10 @@ private:
     int currentBlockSize = 1024;
 
     std::mutex chainMutex;
-    std::thread hostThread;
+    std::jthread hostThread;
     std::atomic<bool> hostThreadRunning{false};
-    DWORD hostThreadId = 0;
-    HWND msgHwnd = nullptr;
+    std::atomic<DWORD> hostThreadId{0};
+    std::atomic<HWND> msgHwnd{nullptr};
 
     static LRESULT CALLBACK ChainWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
 

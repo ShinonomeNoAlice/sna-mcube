@@ -1005,7 +1005,7 @@ LRESULT CALLBACK VstPlugin::WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPAR
         }
         case WM_TIMER: {
             if (plugin && plugin->controller) {
-                std::map<ParamID, ParamValue> copyParams;
+                std::flat_map<ParamID, ParamValue> copyParams;
                 {
                     std::lock_guard<std::mutex> lock(plugin->outputParamMutex);
                     copyParams = plugin->latestOutputParams;
@@ -1045,16 +1045,17 @@ LRESULT CALLBACK VstPlugin::WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPAR
 
 VstChain::VstChain() {
     hostThreadRunning = true;
-    hostThread = std::thread(&VstChain::WatchThread, this);
-    while (hostThreadId == 0 || msgHwnd == nullptr) {
-        Sleep(5);
+    hostThread = std::jthread(&VstChain::WatchThread, this);
+    while (msgHwnd.load(std::memory_order_acquire) == nullptr) {
+        msgHwnd.wait(nullptr);
     }
 }
 
 VstChain::~VstChain() {
     hostThreadRunning = false;
-    if (hostThreadId != 0) {
-        PostThreadMessage(hostThreadId, WM_QUIT, 0, 0);
+    DWORD tid = hostThreadId.load(std::memory_order_acquire);
+    if (tid != 0) {
+        PostThreadMessage(tid, WM_QUIT, 0, 0);
     }
     if (hostThread.joinable()) {
         hostThread.join();
@@ -1413,7 +1414,8 @@ LRESULT CALLBACK VstChain::ChainWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, 
 
 void VstChain::WatchThread() {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    hostThreadId = GetCurrentThreadId();
+    hostThreadId.store(GetCurrentThreadId(), std::memory_order_release);
+    hostThreadId.notify_all();
 
     WNDCLASSEX wc = { 0 };
     wc.cbSize = sizeof(WNDCLASSEX);
@@ -1422,7 +1424,9 @@ void VstChain::WatchThread() {
     wc.lpszClassName = L"SnaVstRack_MsgWindow";
     RegisterClassEx(&wc);
 
-    msgHwnd = CreateWindowEx(0, wc.lpszClassName, L"SnaVstRack_MsgWindow", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, wc.hInstance, this);
+    HWND hwnd = CreateWindowEx(0, wc.lpszClassName, L"SnaVstRack_MsgWindow", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, wc.hInstance, this);
+    msgHwnd.store(hwnd, std::memory_order_release);
+    msgHwnd.notify_all();
 
     MSG msg;
     // Force message queue creation
@@ -1437,9 +1441,9 @@ void VstChain::WatchThread() {
         DispatchMessage(&msg);
     }
 
-    if (msgHwnd) {
-        DestroyWindow(msgHwnd);
-        msgHwnd = nullptr;
+    HWND toDestroy = msgHwnd.exchange(nullptr, std::memory_order_acq_rel);
+    if (toDestroy) {
+        DestroyWindow(toDestroy);
     }
     CoUninitialize();
 }

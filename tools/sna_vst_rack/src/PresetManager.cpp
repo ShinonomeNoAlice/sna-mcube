@@ -8,6 +8,8 @@
 #include <format>
 #include <windows.h>
 
+void LogError(const std::string& message);
+
 namespace fs = std::filesystem;
 using json = nlohmann::json;
 
@@ -78,7 +80,9 @@ std::string PresetManager::GetDefaultPresetPath() const {
 
 void PresetManager::Initialize() {
     auto res = LoadSessionState();
-    (void)res;
+    if (!res && fs::exists(GetSessionStateFilePath())) {
+        LogError(std::format("Failed to load session state: {}", res.error()));
+    }
     GetAvailablePresets();
 }
 
@@ -408,7 +412,7 @@ std::generator<InstalledPluginInfo> PresetManager::EnumerateInstalledPlugins() {
         free(localApp);
     }
 
-    std::vector<std::string> seenPaths;
+    std::flat_set<std::string> seenPaths;
     for (const auto& baseDir : searchDirs) {
         std::error_code ec;
         if (!fs::exists(baseDir, ec) || !fs::is_directory(baseDir, ec)) continue;
@@ -418,8 +422,7 @@ std::generator<InstalledPluginInfo> PresetManager::EnumerateInstalledPlugins() {
             const auto& p = entry.path();
             if (entry.is_regular_file(ec) && p.extension() == ".vst3") {
                 std::string fullStr = p.string();
-                if (std::find(seenPaths.begin(), seenPaths.end(), fullStr) == seenPaths.end()) {
-                    seenPaths.push_back(fullStr);
+                if (seenPaths.insert(fullStr).second) {
                     co_yield InstalledPluginInfo{ p.stem().string(), fullStr };
                 }
             } else if (entry.is_directory(ec) && p.extension() == ".vst3") {
@@ -431,8 +434,7 @@ std::generator<InstalledPluginInfo> PresetManager::EnumerateInstalledPlugins() {
                 } else {
                     targetStr = p.string();
                 }
-                if (std::find(seenPaths.begin(), seenPaths.end(), targetStr) == seenPaths.end()) {
-                    seenPaths.push_back(targetStr);
+                if (seenPaths.insert(targetStr).second) {
                     co_yield InstalledPluginInfo{ p.stem().string(), targetStr };
                 }
             }

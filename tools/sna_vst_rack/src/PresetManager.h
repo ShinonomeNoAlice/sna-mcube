@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 #include <flat_map>
+#include <flat_set>
 #include <compare>
 #include <generator>
 #include <expected>

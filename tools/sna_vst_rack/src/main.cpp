@@ -84,6 +84,17 @@ int APIENTRY WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpszCmd
                     setvbuf(stdout, nullptr, _IONBF, 0);
                 }
             }
+            HANDLE hStdErr = GetStdHandle(STD_ERROR_HANDLE);
+            if (hStdErr != INVALID_HANDLE_VALUE && hStdErr != nullptr) {
+                int errFd = _open_osfhandle((intptr_t)hStdErr, _O_TEXT);
+                if (errFd >= 0) {
+                    FILE* fpErr = _fdopen(errFd, "w");
+                    if (fpErr) {
+                        *stderr = *fpErr;
+                        setvbuf(stderr, nullptr, _IONBF, 0);
+                    }
+                }
+            }
         } else if (AttachConsole(ATTACH_PARENT_PROCESS)) {
             FILE* fp = nullptr;
             freopen_s(&fp, "CONOUT$", "w", stdout);
@@ -274,7 +285,8 @@ int real_main(int argc, char* argv[]) {
 
             // 8. Test Base64 encode / decode for embedded vstpreset
             {
-                std::string testBinary = "\x00\x01\x02\xFF\xFE\xFDHelloVST3BinaryBlob\x00";
+                using namespace std::string_literals;
+                std::string testBinary = "\x00\x01\x02\xFF\xFE\xFDHelloVST3BinaryBlob\x00"s;
                 std::string b64 = PresetManager::Base64Encode(testBinary);
                 std::string decoded = PresetManager::Base64Decode(b64);
                 if (decoded != testBinary) {
