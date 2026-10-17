@@ -1081,6 +1081,7 @@ bool RackAudioEngine::RenderNextBlock(UINT32 framesNeeded) {
     if (dspProcessBuffer.size() < framesNeeded * 2) {
         dspProcessBuffer.resize(framesNeeded * 2);
     }
+    std::span<float> dspSpan(dspProcessBuffer.data(), framesNeeded * 2);
 
     uint32_t curFlush = shmHeader ? shmHeader->flushGeneration.load(std::memory_order_acquire) : 0;
     bool flushRequested = (curFlush != lastSeenFlushGen);
@@ -1108,19 +1109,21 @@ bool RackAudioEngine::RenderNextBlock(UINT32 framesNeeded) {
     if (settling > 0) {
         uint32_t toSettle = (std::min)(framesNeeded, settling);
         settlingFramesRemaining.fetch_sub(toSettle, std::memory_order_relaxed);
-        std::memset(dspProcessBuffer.data(), 0, framesNeeded * 2 * sizeof(float));
+        std::ranges::fill(dspSpan, 0.0f);
         if (hBufferNeeded) SetEvent(hBufferNeeded);
     } else {
         size_t takeFromUnplayed = 0;
         if (!pausedUnplayedStaging.empty()) {
             size_t unplayedAvail = pausedUnplayedStaging.size() / 2;
             takeFromUnplayed = (std::min)(unplayedAvail, static_cast<size_t>(framesNeeded));
-            std::memcpy(dspProcessBuffer.data(), pausedUnplayedStaging.data(), takeFromUnplayed * 2 * sizeof(float));
+            std::span<const float> unplayedSpan(pausedUnplayedStaging.data(), takeFromUnplayed * 2);
+            std::ranges::copy(unplayedSpan, dspSpan.begin());
             pausedUnplayedStaging.erase(pausedUnplayedStaging.begin(), pausedUnplayedStaging.begin() + (takeFromUnplayed * 2));
         }
 
         size_t missingFrames = framesNeeded - takeFromUnplayed;
-        float* targetPtr = dspProcessBuffer.data() + (takeFromUnplayed * 2);
+        std::span<float> targetSpan = dspSpan.subspan(takeFromUnplayed * 2, missingFrames * 2);
+        float* targetPtr = targetSpan.data();
 
         if (missingFrames > 0) {
             if (configuredDacRate == inRate) {
@@ -1129,17 +1132,18 @@ bool RackAudioEngine::RenderNextBlock(UINT32 framesNeeded) {
                 if (!resampleInputStaging.empty()) {
                     size_t availStaging = resampleInputStaging.size() / 2;
                     takeFromStaging = (std::min)(availStaging, missingFrames);
-                    std::memcpy(targetPtr, resampleInputStaging.data(), takeFromStaging * 2 * sizeof(float));
+                    std::span<const float> stagingSpan(resampleInputStaging.data(), takeFromStaging * 2);
+                    std::ranges::copy(stagingSpan, targetSpan.begin());
                     resampleInputStaging.erase(resampleInputStaging.begin(), resampleInputStaging.begin() + (takeFromStaging * 2));
                 }
 
                 size_t stillMissing = missingFrames - takeFromStaging;
                 size_t read = 0;
                 if (stillMissing > 0 && shmHeader && GetTransportState() == sna::ipc::TransportPlaying) {
-                    read = sna::ipc::ShmRead(shmHeader, targetPtr + (takeFromStaging * 2), stillMissing);
+                    read = sna::ipc::ShmRead(shmHeader, targetSpan.subspan(takeFromStaging * 2).data(), stillMissing);
                 }
                 if (takeFromStaging + read < missingFrames) {
-                    std::memset(targetPtr + ((takeFromStaging + read) * 2), 0, (missingFrames - (takeFromStaging + read)) * 2 * sizeof(float));
+                    std::ranges::fill(targetSpan.subspan((takeFromStaging + read) * 2), 0.0f);
                     if (GetTransportState() == sna::ipc::TransportPlaying) {
                         underrunCount.fetch_add(1, std::memory_order_relaxed);
                     }
@@ -1275,16 +1279,17 @@ bool RackAudioEngine::RenderNextBlock(UINT32 framesNeeded) {
 
                     // Transfer missingFrames to targetPtr
                     size_t readyFrames = resampleOutputStaging.size() / 2;
+                    std::span<const float> readySpan(resampleOutputStaging.data(), resampleOutputStaging.size());
                     if (readyFrames >= missingFrames) {
-                        std::memcpy(targetPtr, resampleOutputStaging.data(), missingFrames * 2 * sizeof(float));
+                        std::ranges::copy(readySpan.first(missingFrames * 2), targetSpan.begin());
                         resampleOutputStaging.erase(resampleOutputStaging.begin(), resampleOutputStaging.begin() + missingFrames * 2);
                     } else {
                         // Underrun
                         if (readyFrames > 0) {
-                            std::memcpy(targetPtr, resampleOutputStaging.data(), readyFrames * 2 * sizeof(float));
+                            std::ranges::copy(readySpan.first(readyFrames * 2), targetSpan.begin());
                             resampleOutputStaging.clear();
                         }
-                        std::memset(targetPtr + (readyFrames * 2), 0, (missingFrames - readyFrames) * 2 * sizeof(float));
+                        std::ranges::fill(targetSpan.subspan(readyFrames * 2), 0.0f);
                         if (GetTransportState() == sna::ipc::TransportPlaying) {
                             underrunCount.fetch_add(1, std::memory_order_relaxed);
                         }
@@ -1322,7 +1327,7 @@ bool RackAudioEngine::RenderNextBlock(UINT32 framesNeeded) {
                         }
                     }
                 } else {
-                    std::memset(targetPtr, 0, missingFrames * 2 * sizeof(float));
+                    std::ranges::fill(targetSpan, 0.0f);
                 }
             }
         }
@@ -1380,50 +1385,52 @@ bool RackAudioEngine::RenderNextBlock(UINT32 framesNeeded) {
     BYTE* pData = nullptr;
     HRESULT getBufHr = renderClient->GetBuffer(framesNeeded, &pData);
     if (SUCCEEDED(getBufHr) && pData) {
-        recentOutputFloats.assign(dspProcessBuffer.begin(), dspProcessBuffer.begin() + (framesNeeded * 2));
+        recentOutputFloats.assign(dspSpan.begin(), dspSpan.end());
         if (clientVol < 0.999f) {
             for (float& f : recentOutputFloats) {
                 f *= clientVol;
             }
         }
 
+        size_t bytes = framesNeeded * waveFormat.Format.nBlockAlign;
+        std::span<uint8_t> wasapiBytes(pData, bytes);
+
         if (clientVol <= 0.0001f) {
             // Instant mute: clear buffer immediately (<10ms)
-            size_t bytes = framesNeeded * waveFormat.Format.nBlockAlign;
-            std::memset(pData, 0, bytes);
+            std::ranges::fill(wasapiBytes, static_cast<uint8_t>(0));
         } else if (targetFormat == FormatFloat32) {
-            float* dst = reinterpret_cast<float*>(pData);
+            std::span<float> dst(reinterpret_cast<float*>(pData), totalSamples);
             if (clientVol >= 0.999f) {
-                std::memcpy(dst, dspProcessBuffer.data(), framesNeeded * 2 * sizeof(float));
+                std::ranges::copy(dspSpan, dst.begin());
             } else {
                 for (size_t i = 0; i < totalSamples; ++i) {
-                    dst[i] = dspProcessBuffer[i] * clientVol;
+                    dst[i] = dspSpan[i] * clientVol;
                 }
             }
         } else if (targetFormat == FormatPCM32) {
-            int32_t* dst = reinterpret_cast<int32_t*>(pData);
+            std::span<int32_t> dst(reinterpret_cast<int32_t*>(pData), totalSamples);
             for (size_t i = 0; i < totalSamples; ++i) {
-                double s = dspProcessBuffer[i] * clientVol;
-                double clamped = (s > 1.0) ? 1.0 : ((s < -1.0) ? -1.0 : s);
+                double s = dspSpan[i] * clientVol;
+                double clamped = (std::clamp)(s, -1.0, 1.0);
                 dst[i] = (clamped >= 0.0)
                     ? static_cast<int32_t>(clamped * 2147483647.0)
                     : static_cast<int32_t>(clamped * 2147483648.0);
             }
         } else if (targetFormat == FormatPCM24In32) {
-            int32_t* dst = reinterpret_cast<int32_t*>(pData);
+            std::span<int32_t> dst(reinterpret_cast<int32_t*>(pData), totalSamples);
             for (size_t i = 0; i < totalSamples; ++i) {
-                double s = dspProcessBuffer[i] * clientVol;
-                double clamped = (s > 1.0) ? 1.0 : ((s < -1.0) ? -1.0 : s);
+                double s = dspSpan[i] * clientVol;
+                double clamped = (std::clamp)(s, -1.0, 1.0);
                 int32_t val32 = (clamped >= 0.0)
                     ? static_cast<int32_t>(clamped * 2147483647.0)
                     : static_cast<int32_t>(clamped * 2147483648.0);
                 dst[i] = static_cast<int32_t>(static_cast<uint32_t>(val32) & 0xFFFFFF00u);
             }
         } else if (targetFormat == FormatPCM24Packed) {
-            uint8_t* dst = pData;
+            std::span<uint8_t> dst = wasapiBytes;
             for (size_t i = 0; i < totalSamples; ++i) {
-                double s = dspProcessBuffer[i] * clientVol;
-                double clamped = (s > 1.0) ? 1.0 : ((s < -1.0) ? -1.0 : s);
+                double s = dspSpan[i] * clientVol;
+                double clamped = (std::clamp)(s, -1.0, 1.0);
                 int32_t val = (clamped >= 0.0)
                     ? static_cast<int32_t>(clamped * 8388607.0)
                     : static_cast<int32_t>(clamped * 8388608.0);
@@ -1433,10 +1440,10 @@ bool RackAudioEngine::RenderNextBlock(UINT32 framesNeeded) {
                 dst[3 * i + 2] = static_cast<uint8_t>((uval >> 16) & 0xFF);
             }
         } else if (targetFormat == FormatPCM16) {
-            int16_t* dst = reinterpret_cast<int16_t*>(pData);
+            std::span<int16_t> dst(reinterpret_cast<int16_t*>(pData), totalSamples);
             for (size_t i = 0; i < totalSamples; ++i) {
-                double s = dspProcessBuffer[i] * clientVol;
-                double clamped = (s > 1.0) ? 1.0 : ((s < -1.0) ? -1.0 : s);
+                double s = dspSpan[i] * clientVol;
+                double clamped = (std::clamp)(s, -1.0, 1.0);
                 dst[i] = (clamped >= 0.0)
                     ? static_cast<int16_t>(clamped * 32767.0)
                     : static_cast<int16_t>(clamped * 32768.0);

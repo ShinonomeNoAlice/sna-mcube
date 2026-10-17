@@ -18,6 +18,7 @@
 #include <string>
 #include <memory>
 #include <mutex>
+#include <span>
 
 enum TargetFormatType {
     FormatFloat32,
@@ -80,6 +81,9 @@ public:
     float GetMasterRmsDb() const { return masterRmsDb.load(std::memory_order_relaxed); }
     float GetMasterIspDb() const { return masterIspDb.load(std::memory_order_relaxed); }
     float GetMasterPeakHoldDb() const { return masterPeakHoldDb.load(std::memory_order_relaxed); }
+
+    std::span<const float> GetRecentOutputSpan() const { return recentOutputFloats; }
+    std::span<float> GetDspProcessBufferSpan() { return dspProcessBuffer; }
 
     VstChain* GetVstChain() { return vstChain.get(); }
 
