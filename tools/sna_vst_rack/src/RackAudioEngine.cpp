@@ -563,7 +563,7 @@ bool RackAudioEngine::Start() {
     }
 
     isRunning.store(true);
-    audioThread = std::thread(&RackAudioEngine::AudioThreadProc, this);
+    audioThread = std::jthread([this](std::stop_token st) { AudioThreadProc(st); });
     return true;
 }
 
@@ -571,6 +571,7 @@ void RackAudioEngine::Stop() {
     if (!isRunning.load()) return;
     isRunning.store(false);
 
+    audioThread.request_stop();
     if (hAudioEvent) {
         SetEvent(hAudioEvent);
     }
@@ -588,6 +589,7 @@ bool RackAudioEngine::RestartDac() {
 
     if (audioThread.joinable()) {
         isRunning.store(false);
+        audioThread.request_stop();
         if (hAudioEvent) {
             SetEvent(hAudioEvent);
         }
@@ -611,7 +613,7 @@ bool RackAudioEngine::RestartDac() {
             settlingFramesRemaining.store(0, std::memory_order_release);
         }
         isRunning.store(true);
-        audioThread = std::thread(&RackAudioEngine::AudioThreadProc, this);
+        audioThread = std::jthread([this](std::stop_token st) { AudioThreadProc(st); });
     } else {
         LogError("RestartDac: failed to initialize DAC");
     }
@@ -776,8 +778,14 @@ bool RackAudioEngine::IsConnectedToMusikcube() const {
     return shmHeader->clientConnected.load(std::memory_order_relaxed) != 0;
 }
 
-void RackAudioEngine::AudioThreadProc() {
+void RackAudioEngine::AudioThreadProc(std::stop_token st) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+
+    std::stop_callback stopCb(st, [this]() {
+        if (hAudioEvent) {
+            SetEvent(hAudioEvent);
+        }
+    });
 
     // Eliminate microcode exceptions on decaying tails, lookahead FIR, and limiter releases
     _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
@@ -803,7 +811,7 @@ void RackAudioEngine::AudioThreadProc() {
         audioClient->Reset();
     }
 
-    while (isRunning.load()) {
+    while (!st.stop_requested() && isRunning.load()) {
         // ── WASAPI exclusive-mode stop / pause / resume ─────────────────────
         {
             auto ts = GetTransportState();
@@ -990,7 +998,7 @@ void RackAudioEngine::AudioThreadProc() {
         DWORD handleCount = (hAudioReady != nullptr) ? 2 : 1;
         DWORD waitRes = WaitForMultipleObjects(handleCount, waitHandles, FALSE, 100);
 
-        if (!isRunning.load()) break;
+        if (st.stop_requested() || !isRunning.load()) break;
 
         auto tsCurrent = GetTransportState();
         if (tsCurrent != sna::ipc::TransportPlaying) {

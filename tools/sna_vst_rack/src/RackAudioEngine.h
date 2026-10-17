@@ -93,11 +93,11 @@ private:
     bool InitWasapiDac();
     void CloseWasapiDac();
 
-    void AudioThreadProc();
+    void AudioThreadProc(std::stop_token st);
     bool RenderNextBlock(UINT32 framesNeeded);
 
     std::atomic<bool> isRunning{false};
-    std::thread audioThread;
+    std::jthread audioThread;
     uint32_t lastSeenFlushGen = 0;
 
     // Shared Memory IPC
