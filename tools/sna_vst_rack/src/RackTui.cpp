@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <ranges>
 #include <array>
+#include <format>
 #include <dwmapi.h>
 
 #if defined(PDCURSES_WINGUI) && !defined(PDCURSES_WINCON)
@@ -157,7 +158,7 @@ void RackTui::Run() {
 
 void RackTui::BuildDisplayRows() {
     cachedDisplayRows.clear();
-    cachedDisplayRows.push_back({ RackDisplayRow::Ingress, 0 });
+    cachedDisplayRows.push_back({ .type = RackDisplayRow::Ingress, .pluginIndex = 0 });
 
     int preOsCount = RackAudioEngine::Instance().GetPreOversamplingCount();
     int preHrCount = RackAudioEngine::Instance().GetPreHeadroomCount();
@@ -168,36 +169,36 @@ void RackTui::BuildDisplayRows() {
     bool headroomEmitted = false;
 
     if (preOsCount == 0) {
-        cachedDisplayRows.push_back({ RackDisplayRow::Soxr, 0 });
+        cachedDisplayRows.push_back({ .type = RackDisplayRow::Soxr, .pluginIndex = 0 });
         soxrEmitted = true;
         if (preHrCount == 0) {
-            cachedDisplayRows.push_back({ RackDisplayRow::Headroom, 0 });
+            cachedDisplayRows.push_back({ .type = RackDisplayRow::Headroom, .pluginIndex = 0 });
             headroomEmitted = true;
         }
     }
 
     for (size_t i = 0; i < count; ++i) {
-        cachedDisplayRows.push_back({ RackDisplayRow::Plugin, i });
+        cachedDisplayRows.push_back({ .type = RackDisplayRow::Plugin, .pluginIndex = i });
         if (!soxrEmitted && (static_cast<int>(i + 1) == preOsCount)) {
-            cachedDisplayRows.push_back({ RackDisplayRow::Soxr, 0 });
+            cachedDisplayRows.push_back({ .type = RackDisplayRow::Soxr, .pluginIndex = 0 });
             soxrEmitted = true;
             if (preHrCount == preOsCount) {
-                cachedDisplayRows.push_back({ RackDisplayRow::Headroom, 0 });
+                cachedDisplayRows.push_back({ .type = RackDisplayRow::Headroom, .pluginIndex = 0 });
                 headroomEmitted = true;
             }
         }
         if (!headroomEmitted && preHrCount > 0 && (static_cast<int>(i + 1) == preHrCount)) {
-            cachedDisplayRows.push_back({ RackDisplayRow::Headroom, 0 });
+            cachedDisplayRows.push_back({ .type = RackDisplayRow::Headroom, .pluginIndex = 0 });
             headroomEmitted = true;
         }
     }
 
     if (!soxrEmitted) {
-        cachedDisplayRows.push_back({ RackDisplayRow::Soxr, 0 });
+        cachedDisplayRows.push_back({ .type = RackDisplayRow::Soxr, .pluginIndex = 0 });
         soxrEmitted = true;
     }
     if (!headroomEmitted) {
-        cachedDisplayRows.push_back({ RackDisplayRow::Headroom, 0 });
+        cachedDisplayRows.push_back({ .type = RackDisplayRow::Headroom, .pluginIndex = 0 });
         headroomEmitted = true;
     }
 }
@@ -643,9 +644,7 @@ void RackTui::ProcessInput(int ch) {
                 } else if (ch == 10 || ch == 13 || ch == ' ' || ch == 'c' || ch == 'C') {
                     currentModal = ModalType::NumericInputPrompt;
                     numericInputTarget = NumericInputTarget::YellowThreshold;
-                    char buf[32];
-                    sprintf_s(buf, "%.1f", yellowThresholdDb);
-                    textInputBuffer = buf;
+                    textInputBuffer = std::format("{:.1f}", yellowThresholdDb);
                 }
             }
             return;
@@ -731,9 +730,7 @@ void RackTui::ProcessInput(int ch) {
             } else if (ch == 'c' || ch == 'C') {
                 currentModal = ModalType::NumericInputPrompt;
                 numericInputTarget = NumericInputTarget::HeadroomGain;
-                char buf[32];
-                sprintf_s(buf, "%.1f", RackAudioEngine::Instance().GetHeadroomDb());
-                textInputBuffer = buf;
+                textInputBuffer = std::format("{:.1f}", RackAudioEngine::Instance().GetHeadroomDb());
             } else if (ch == 10 || ch == 13 || ch == ' ') {
                 if (modalSelectedIndex >= 0 && modalSelectedIndex < static_cast<int>(headroomOptions.size())) {
                     RackAudioEngine::Instance().SetHeadroomDb(headroomOptions[modalSelectedIndex]);
@@ -744,9 +741,7 @@ void RackTui::ProcessInput(int ch) {
                 } else if (modalSelectedIndex == static_cast<int>(headroomOptions.size())) {
                     currentModal = ModalType::NumericInputPrompt;
                     numericInputTarget = NumericInputTarget::HeadroomGain;
-                    char buf[32];
-                    sprintf_s(buf, "%.1f", RackAudioEngine::Instance().GetHeadroomDb());
-                    textInputBuffer = buf;
+                    textInputBuffer = std::format("{:.1f}", RackAudioEngine::Instance().GetHeadroomDb());
                 }
             }
             return;
@@ -1167,19 +1162,17 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
     mvwprintw(stdscr, curY + 1, colPeak, "PEAK");
     mvwprintw(stdscr, curY + 1, colRms, "RMS");
     mvwprintw(stdscr, curY + 1, colMeter, "LEVEL METER");
-    wchar_t threshBuf[16];
+    std::wstring threshBuf;
     if (std::abs(yellowThresholdDb - std::round(yellowThresholdDb)) < 0.05) {
-        swprintf_s(threshBuf, L"%.0fdB", yellowThresholdDb);
+        threshBuf = std::format(L"{:.0f}dB", yellowThresholdDb);
     } else {
-        swprintf_s(threshBuf, L"%.1fdB", yellowThresholdDb);
+        threshBuf = std::format(L"{:.1f}dB", yellowThresholdDb);
     }
-    wchar_t headerBuf[64];
-    swprintf_s(headerBuf, L"( %ls \u2502 0dB \u2502 ISP )", threshBuf);
-    std::wstring hStr = headerBuf;
+    std::wstring hStr = std::format(L"( {} \u2502 0dB \u2502 ISP )", threshBuf);
     size_t secondDiv = hStr.rfind(L'\u2502');
     int hX = (secondDiv != std::wstring::npos) ? (meterDividerX - static_cast<int>(secondDiv)) : (meterDividerX - 7);
     if (hX > colMeter + 11 && (hX + static_cast<int>(hStr.length())) < colMax) {
-        mvwaddwstr(stdscr, curY + 1, hX, headerBuf);
+        mvwaddwstr(stdscr, curY + 1, hX, hStr.c_str());
     } else if (meterDividerX - 6 > colMeter + 11 && meterDividerX + 7 < colMax) {
         mvwaddwstr(stdscr, curY + 1, meterDividerX - 6, L"( 0dB \u2502 ISP )");
     }
@@ -1264,14 +1257,13 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
             float hold = tele.peakHoldDb.load(std::memory_order_relaxed);
             float maxPeak = tele.maxPeakDb.load(std::memory_order_relaxed);
 
-            char peakBuf[16], rmsBuf[16], maxBuf[16];
-            if (peak > -144.0f) sprintf_s(peakBuf, "%+5.1f dB", peak); else strcpy_s(peakBuf, " ....   ");
-            if (rms > -144.0f) sprintf_s(rmsBuf, "%+5.1f dB", rms); else strcpy_s(rmsBuf, " ....   ");
-            if (maxPeak > -144.0f) sprintf_s(maxBuf, "%+5.1f dB", maxPeak); else strcpy_s(maxBuf, " ....   ");
+            std::string peakBuf = (peak > -144.0f) ? std::format("{:+5.1f} dB", peak) : " ....   ";
+            std::string rmsBuf = (rms > -144.0f) ? std::format("{:+5.1f} dB", rms) : " ....   ";
+            std::string maxBuf = (maxPeak > -144.0f) ? std::format("{:+5.1f} dB", maxPeak) : " ....   ";
 
             ThemeEngine::Instance().ApplyAttr(stdscr, isSel ? ColorRole::TextHighlight : ColorRole::TextDim);
             for (auto [col, buf] : std::views::zip(std::array{ colPeak, colRms }, std::array{ peakBuf, rmsBuf })) {
-                mvwprintw(stdscr, rowY, col, "%s", buf);
+                mvwprintw(stdscr, rowY, col, "%s", buf.c_str());
             }
             ThemeEngine::Instance().RemoveAttr(stdscr, isSel ? ColorRole::TextHighlight : ColorRole::TextDim);
 
@@ -1282,7 +1274,7 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
             ColorRole maxRole = (maxPeak > 0.0f) ? ColorRole::MeterClipISP :
                                 (isSel ? ColorRole::TextHighlight : ColorRole::TextDim);
             ThemeEngine::Instance().ApplyAttr(stdscr, maxRole);
-            mvwprintw(stdscr, rowY, colMax, "%s", maxBuf);
+            mvwprintw(stdscr, rowY, colMax, "%s", maxBuf.c_str());
             ThemeEngine::Instance().RemoveAttr(stdscr, maxRole);
 
             // 7. Selection end marker
@@ -1330,9 +1322,7 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
                 }
             } else if (dRow.type == RackDisplayRow::Headroom) {
                 double hrDb = RackAudioEngine::Instance().GetHeadroomDb();
-                char hrBuf[48];
-                sprintf_s(hrBuf, "--- Headroom gain (%.1f dB) ---", hrDb);
-                label = hrBuf;
+                label = std::format("--- Headroom gain ({:.1f} dB) ---", hrDb);
             }
 
             if (static_cast<int>(label.length()) > nameWidth) {
@@ -1691,15 +1681,10 @@ void RackTui::RenderSettingsModal(int width, int height) {
     if (blockSize < 0) blockSize = 0;
     std::string themeName = ThemeEngine::Instance().GetCurrentThemeName();
 
-    char bufStr[32], setStr[32], bsStr[32], threshStr[32];
-    sprintf_s(bufStr, "%.1f ms", bufMs);
-    sprintf_s(setStr, "%d ms", settlingMs);
-    sprintf_s(threshStr, "%.1f dBFS", yellowThresholdDb);
-    if (blockSize == 0) {
-        sprintf_s(bsStr, "Passthrough (Auto)");
-    } else {
-        sprintf_s(bsStr, "%d frames", blockSize);
-    }
+    std::string bufStr = std::format("{:.1f} ms", bufMs);
+    std::string setStr = std::format("{} ms", settlingMs);
+    std::string threshStr = std::format("{:.1f} dBFS", yellowThresholdDb);
+    std::string bsStr = (blockSize == 0) ? "Passthrough (Auto)" : std::format("{} frames", blockSize);
 
     struct SettingItem {
         const char* label;
@@ -1934,20 +1919,17 @@ void RackTui::RenderHeadroomModal(int width, int height) {
         bool isCurrent = (!isCustomActive && std::abs(opt - curDb) < 0.01);
         activeModalRowRegions.push_back({ rY, static_cast<int>(i) });
 
-        char label[48];
-        if (opt == 0.0) {
-            sprintf_s(label, "0.0 dB (Bypass / None)%s", isCurrent ? " (Active)" : "");
-        } else {
-            sprintf_s(label, "%.1f dB%s", opt, isCurrent ? " (Active)" : "");
-        }
+        std::string label = (opt == 0.0)
+            ? std::format("0.0 dB (Bypass / None){}", isCurrent ? " (Active)" : "")
+            : std::format("{:.1f} dB{}", opt, isCurrent ? " (Active)" : "");
 
         if (isSel) {
             ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextHighlight);
-            mvwprintw(stdscr, rY, startX + 3, "> %-42s", label);
+            mvwprintw(stdscr, rY, startX + 3, "> %-42s", label.c_str());
             ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextHighlight);
         } else {
             ThemeEngine::Instance().ApplyAttr(stdscr, isCurrent ? ColorRole::StatusOk : ColorRole::TextNormal);
-            mvwprintw(stdscr, rY, startX + 3, "  %-42s", label);
+            mvwprintw(stdscr, rY, startX + 3, "  %-42s", label.c_str());
             ThemeEngine::Instance().RemoveAttr(stdscr, isCurrent ? ColorRole::StatusOk : ColorRole::TextNormal);
         }
     }
@@ -1958,20 +1940,17 @@ void RackTui::RenderHeadroomModal(int width, int height) {
         bool isSel = (customIdx == modalSelectedIndex);
         activeModalRowRegions.push_back({ customY, customIdx });
 
-        char customLabel[48];
-        if (isCustomActive) {
-            sprintf_s(customLabel, "Custom: %.2f dB (Active)", curDb);
-        } else {
-            sprintf_s(customLabel, "Custom (Type value)...");
-        }
+        std::string customLabel = isCustomActive
+            ? std::format("Custom: {:.2f} dB (Active)", curDb)
+            : "Custom (Type value)...";
 
         if (isSel) {
             ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextHighlight);
-            mvwprintw(stdscr, customY, startX + 3, "> %-42s", customLabel);
+            mvwprintw(stdscr, customY, startX + 3, "> %-42s", customLabel.c_str());
             ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextHighlight);
         } else {
             ThemeEngine::Instance().ApplyAttr(stdscr, isCustomActive ? ColorRole::StatusOk : ColorRole::TextNormal);
-            mvwprintw(stdscr, customY, startX + 3, "  %-42s", customLabel);
+            mvwprintw(stdscr, customY, startX + 3, "  %-42s", customLabel.c_str());
             ThemeEngine::Instance().RemoveAttr(stdscr, isCustomActive ? ColorRole::StatusOk : ColorRole::TextNormal);
         }
     }
