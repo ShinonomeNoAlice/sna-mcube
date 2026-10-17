@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <compare>
 
 struct PluginPresetConfig {
     std::string path;
@@ -29,6 +30,7 @@ struct RackPreset {
 struct InstalledPluginInfo {
     std::string name;
     std::string path;
+    auto operator<=>(const InstalledPluginInfo&) const = default;
 };
 
 struct PluginRuntimeState {

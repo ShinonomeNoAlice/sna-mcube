@@ -302,11 +302,9 @@ bool PresetManager::SaveCurrentAsPreset(const std::string& name, const std::vect
 
     // If saving a preset with a previously deleted name, remove from deletedPresets
     std::string stem = fs::path(safeName).stem().string();
-    auto it = std::remove_if(sessionState.deletedPresets.begin(), sessionState.deletedPresets.end(),
-        [&](const std::string& d) {
-            return _stricmp(d.c_str(), stem.c_str()) == 0 || _stricmp(d.c_str(), safeName.c_str()) == 0;
-        });
-    sessionState.deletedPresets.erase(it, sessionState.deletedPresets.end());
+    std::erase_if(sessionState.deletedPresets, [&](const std::string& d) {
+        return _stricmp(d.c_str(), stem.c_str()) == 0 || _stricmp(d.c_str(), safeName.c_str()) == 0;
+    });
 
     fs::path targetDir = GetPresetsDirPath();
     fs::create_directories(targetDir);
@@ -431,9 +429,7 @@ std::vector<InstalledPluginInfo> PresetManager::ScanInstalledPlugins() {
         }
     }
 
-    std::sort(found.begin(), found.end(), [](const InstalledPluginInfo& a, const InstalledPluginInfo& b) {
-        return a.name < b.name;
-    });
+    std::ranges::sort(found);
 
     return found;
 }
