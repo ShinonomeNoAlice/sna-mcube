@@ -7,6 +7,7 @@
 #include <mutex>
 #include <chrono>
 #include <cmath>
+#include <numbers>
 #include <shlobj.h>
 
 #include "public.sdk/source/vst/hosting/hostclasses.h"
@@ -673,8 +674,9 @@ void VstPlugin::UpdateTelemetry(float** outputs, int numSamples, int numChannels
     }
 
     float rms = std::sqrt(sumSq / (numSamples * chCount));
-    float curPeakDb = (peak > 1e-15f) ? (20.0f * std::log10(peak)) : kSilenceDb;
-    float curRmsDb = (rms > 1e-15f) ? (20.0f * std::log10(rms)) : kSilenceDb;
+    constexpr float kLog10E = std::numbers::log10e_v<float>;
+    float curPeakDb = (peak > 1e-15f) ? (20.0f * std::log(peak) * kLog10E) : kSilenceDb;
+    float curRmsDb = (rms > 1e-15f) ? (20.0f * std::log(rms) * kLog10E) : kSilenceDb;
 
     auto now = std::chrono::steady_clock::now();
     float dt = std::chrono::duration<float>(now - lastTelemetryTime).count();
@@ -682,8 +684,9 @@ void VstPlugin::UpdateTelemetry(float** outputs, int numSamples, int numChannels
     if (dt > 1.0f) dt = 0.02f;
 
     float prevPeak = telemetry.peakDb.load(std::memory_order_relaxed);
-    float decayDb = 15.0f * dt; // 1.5 dB / 100 ms release
-    float newPeak = (curPeakDb >= prevPeak) ? curPeakDb : (std::max)(curPeakDb, prevPeak - decayDb);
+    float decayRate = (std::clamp)(dt * 15.0f, 0.0f, 1.0f);
+    float decayedPeak = std::lerp(prevPeak, curPeakDb, decayRate);
+    float newPeak = (curPeakDb >= prevPeak) ? curPeakDb : (std::max)(curPeakDb, decayedPeak);
     telemetry.peakDb.store(newPeak, std::memory_order_relaxed);
     telemetry.rmsDb.store(curRmsDb, std::memory_order_relaxed);
 
@@ -699,7 +702,9 @@ void VstPlugin::UpdateTelemetry(float** outputs, int numSamples, int numChannels
     } else {
         float prevIsp = telemetry.truePeakIspDb.load(std::memory_order_relaxed);
         if (prevIsp > -90.0f) {
-            telemetry.truePeakIspDb.store((std::max)(kSilenceDb, prevIsp - (25.0f * dt)), std::memory_order_relaxed);
+            float ispDecayRate = (std::clamp)(dt * 25.0f, 0.0f, 1.0f);
+            float decayedIsp = std::lerp(prevIsp, kSilenceDb, ispDecayRate);
+            telemetry.truePeakIspDb.store((std::max)(kSilenceDb, decayedIsp), std::memory_order_relaxed);
         }
     }
 
@@ -711,8 +716,9 @@ void VstPlugin::UpdateTelemetry(float** outputs, int numSamples, int numChannels
     } else {
         auto holdElapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - telemetry.peakHoldTime).count();
         if (holdElapsed > 500) {
-            float decayed = prevHold - (20.0f * dt);
-            telemetry.peakHoldDb.store((std::max)(newPeak, decayed), std::memory_order_relaxed);
+            float holdDecayRate = (std::clamp)(dt * 20.0f, 0.0f, 1.0f);
+            float decayedHold = std::lerp(prevHold, newPeak, holdDecayRate);
+            telemetry.peakHoldDb.store((std::max)(newPeak, decayedHold), std::memory_order_relaxed);
         }
     }
 }
