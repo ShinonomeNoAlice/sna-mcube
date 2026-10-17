@@ -62,7 +62,7 @@ static void SignalShmReleaseLock() {
         if (view) {
             auto* h = reinterpret_cast<sna::ipc::SnaAudioHeader*>(view);
             if (h->magic == sna::ipc::SHM_MAGIC && h->rackRunning.load(std::memory_order_acquire)) {
-                h->transportState.store(sna::ipc::TransportPausedReleaseLock, std::memory_order_release);
+                h->transportState.store(sna::ipc::to_underlying(sna::ipc::TransportState::PausedReleaseLock), std::memory_order_release);
                 HANDLE hAudioReady = OpenEventW(EVENT_MODIFY_STATE, FALSE, sna::ipc::SHM_EVENT_AUDIO_READY);
                 if (hAudioReady) {
                     SetEvent(hAudioReady);

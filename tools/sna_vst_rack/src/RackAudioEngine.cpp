@@ -76,7 +76,7 @@ bool RackAudioEngine::InitSharedMemory() {
     } else if (!IsConnectedToMusikcube()) {
         shmHeader->clientConnected.store(0, std::memory_order_relaxed);
         shmHeader->clientPid.store(0, std::memory_order_relaxed);
-        shmHeader->transportState.store(sna::ipc::TransportStopped, std::memory_order_relaxed);
+        shmHeader->transportState.store(sna::ipc::to_underlying(sna::ipc::TransportState::Stopped), std::memory_order_relaxed);
         shmHeader->writeCursor.store(0, std::memory_order_relaxed);
         shmHeader->readCursor.store(0, std::memory_order_relaxed);
         shmHeader->flushGeneration.store(0, std::memory_order_relaxed);

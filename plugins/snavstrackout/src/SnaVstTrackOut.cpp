@@ -163,8 +163,8 @@ void SnaVstTrackOut::Pause() {
     if (this->header) {
         this->header->clientHeartbeatMs.store(GetTickCount64(), std::memory_order_release);
         this->header->clientConnected.store(1, std::memory_order_release);
-        if (this->header->transportState.load(std::memory_order_acquire) != sna::ipc::TransportPausedReleaseLock) {
-            this->header->transportState.store(sna::ipc::TransportPaused, std::memory_order_release);
+        if (this->header->transportState.load(std::memory_order_acquire) != sna::ipc::to_underlying(sna::ipc::TransportState::PausedReleaseLock)) {
+            this->header->transportState.store(sna::ipc::to_underlying(sna::ipc::TransportState::Paused), std::memory_order_release);
         }
     }
     if (this->hAudioReady) {
@@ -179,7 +179,7 @@ void SnaVstTrackOut::Resume() {
     if (this->header) {
         this->header->clientHeartbeatMs.store(GetTickCount64(), std::memory_order_release);
         this->header->clientConnected.store(1, std::memory_order_release);
-        this->header->transportState.store(sna::ipc::TransportPlaying, std::memory_order_release);
+        this->header->transportState.store(sna::ipc::to_underlying(sna::ipc::TransportState::Playing), std::memory_order_release);
     }
     if (this->hAudioReady) {
         SetEvent(this->hAudioReady);
@@ -205,7 +205,7 @@ void SnaVstTrackOut::Stop() {
     this->isPaused = false;
     Lock lock(this->mutex);
     if (this->header) {
-        this->header->transportState.store(sna::ipc::TransportStopped, std::memory_order_release);
+        this->header->transportState.store(sna::ipc::to_underlying(sna::ipc::TransportState::Stopped), std::memory_order_release);
         this->header->flushGeneration.fetch_add(1, std::memory_order_release);
         // Flush the ring synchronously so stale audio from the current track never
         // plays into the next one. The rack also clears its resampler staging when
@@ -344,7 +344,7 @@ OutputState SnaVstTrackOut::Play(IBuffer *buffer, IBufferProvider *provider) {
     this->header->clientConnected.store(1, std::memory_order_release);
     this->header->clientVolume.store(static_cast<float>(this->volume), std::memory_order_release);
     if (!this->isPaused) {
-        this->header->transportState.store(sna::ipc::TransportPlaying, std::memory_order_release);
+        this->header->transportState.store(sna::ipc::to_underlying(sna::ipc::TransportState::Playing), std::memory_order_release);
     }
     this->isPlaying = true;
 

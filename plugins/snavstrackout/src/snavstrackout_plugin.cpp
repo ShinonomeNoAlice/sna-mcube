@@ -30,7 +30,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID /*lpRese
                     if (h->clientPid.load(std::memory_order_relaxed) == GetCurrentProcessId()) {
                         h->clientConnected.store(0, std::memory_order_release);
                         h->clientPid.store(0, std::memory_order_release);
-                        h->transportState.store(sna::ipc::TransportStopped, std::memory_order_release);
+                        h->transportState.store(sna::ipc::to_underlying(sna::ipc::TransportState::Stopped), std::memory_order_release);
                     }
                 }
                 UnmapViewOfFile(view);
