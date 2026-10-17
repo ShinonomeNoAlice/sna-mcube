@@ -52,6 +52,9 @@
 #include <mmsystem.h>
 #include <fstream>
 #include <string>
+#include <concepts>
+#include <bit>
+#include <array>
 
 #define PREF_DEVICE_ID "device_id"
 #define PREF_ENDPOINT_ROUTING "enable_audio_endpoint_routing"
@@ -556,6 +559,58 @@ void WasapiExclusiveOut::Stop() {
     this->pausedUnplayedBuffer.clear();
 }
 
+namespace {
+
+template <std::floating_point FloatType>
+inline void ConvertSamplesFloat(std::span<const float> src, float* dst, float vol) noexcept {
+    for (size_t i = 0; i < src.size(); ++i) {
+        dst[i] = static_cast<FloatType>(src[i] * vol);
+    }
+}
+
+template <std::integral IntType>
+inline void ConvertSamplesInt(std::span<const float> src, IntType* dst, float vol, double scale, int shift = 0) noexcept {
+    for (size_t i = 0; i < src.size(); ++i) {
+        double s = static_cast<double>(src[i]) * static_cast<double>(vol);
+        s = std::clamp(s, -1.0, 1.0);
+        dst[i] = static_cast<IntType>(static_cast<int64_t>(s * scale) << shift);
+    }
+}
+
+inline void ConvertSamples24Packed(std::span<const float> src, uint8_t* dst, float vol) noexcept {
+    for (size_t i = 0; i < src.size(); ++i) {
+        double s = static_cast<double>(src[i]) * static_cast<double>(vol);
+        s = std::clamp(s, -1.0, 1.0);
+        int32_t val = static_cast<int32_t>(s * 8388607.0);
+        auto rawBytes = std::bit_cast<std::array<uint8_t, 4>>(val);
+        dst[3 * i]     = rawBytes[0];
+        dst[3 * i + 1] = rawBytes[1];
+        dst[3 * i + 2] = rawBytes[2];
+    }
+}
+
+} // namespace
+
+void WasapiExclusiveOut::ConvertAudioData(std::span<const float> chunkSpan, BYTE* data, float vol) const noexcept {
+    switch (this->targetFormatType) {
+        case FormatFloat32:
+            ConvertSamplesFloat<float>(chunkSpan, reinterpret_cast<float*>(data), vol);
+            break;
+        case FormatPCM32:
+            ConvertSamplesInt<int32_t>(chunkSpan, reinterpret_cast<int32_t*>(data), vol, 2147483647.0);
+            break;
+        case FormatPCM24In32:
+            ConvertSamplesInt<int32_t>(chunkSpan, reinterpret_cast<int32_t*>(data), vol, 8388607.0, 8);
+            break;
+        case FormatPCM24Packed:
+            ConvertSamples24Packed(chunkSpan, reinterpret_cast<uint8_t*>(data), vol);
+            break;
+        case FormatPCM16:
+            ConvertSamplesInt<int16_t>(chunkSpan, reinterpret_cast<int16_t*>(data), vol, 32767.0);
+            break;
+    }
+}
+
 void WasapiExclusiveOut::Drain() {
     {
         Lock lock(this->stateMutex);
@@ -575,45 +630,7 @@ void WasapiExclusiveOut::Drain() {
                             UINT32 chunkSamples = chunkSize * currentChannels;
                             std::span<const float> chunkSpan(this->stagingBuffer.data(), chunkSamples);
                             float vol = (float)this->volume * this->headroomMultiplier;
-                            if (this->targetFormatType == FormatFloat32) {
-                                float* dst = (float*) data;
-                                for (UINT32 i = 0; i < chunkSamples; ++i) dst[i] = chunkSpan[i] * vol;
-                            }
-                            else if (this->targetFormatType == FormatPCM32) {
-                                int32_t* dst = (int32_t*) data;
-                                for (UINT32 i = 0; i < chunkSamples; ++i) {
-                                    double s = (double)chunkSpan[i] * (double)vol;
-                                    if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
-                                    dst[i] = (int32_t)(s * 2147483647.0);
-                                }
-                            }
-                            else if (this->targetFormatType == FormatPCM24In32) {
-                                int32_t* dst = (int32_t*) data;
-                                for (UINT32 i = 0; i < chunkSamples; ++i) {
-                                    double s = (double)chunkSpan[i] * (double)vol;
-                                    if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
-                                    dst[i] = ((int32_t)(s * 8388607.0)) << 8;
-                                }
-                            }
-                            else if (this->targetFormatType == FormatPCM24Packed) {
-                                uint8_t* dst = (uint8_t*) data;
-                                for (UINT32 i = 0; i < chunkSamples; ++i) {
-                                    double s = (double)chunkSpan[i] * (double)vol;
-                                    if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
-                                    int32_t val = (int32_t)(s * 8388607.0);
-                                    dst[3 * i] = val & 0xFF;
-                                    dst[3 * i + 1] = (val >> 8) & 0xFF;
-                                    dst[3 * i + 2] = (val >> 16) & 0xFF;
-                                }
-                            }
-                            else if (this->targetFormatType == FormatPCM16) {
-                                int16_t* dst = (int16_t*) data;
-                                for (UINT32 i = 0; i < chunkSamples; ++i) {
-                                    double s = (double)chunkSpan[i] * (double)vol;
-                                    if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
-                                    dst[i] = (int16_t)(s * 32767.0);
-                                }
-                            }
+                            this->ConvertAudioData(chunkSpan, data, vol);
                             this->renderClient->ReleaseBuffer(this->outputBufferFrames, 0);
                         }
                     }
@@ -844,46 +861,7 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
             std::span<const float> chunkSpan(this->stagingBuffer.data(), chunkSamples);
 
             float vol = (float)this->volume * this->headroomMultiplier;
-
-            if (this->targetFormatType == FormatFloat32) {
-                float* dst = (float*) data;
-                for (UINT32 i = 0; i < chunkSamples; ++i) dst[i] = chunkSpan[i] * vol;
-            }
-            else if (this->targetFormatType == FormatPCM32) {
-                int32_t* dst = (int32_t*) data;
-                for (UINT32 i = 0; i < chunkSamples; ++i) {
-                    double s = (double)chunkSpan[i] * (double)vol;
-                    if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
-                    dst[i] = (int32_t)(s * 2147483647.0);
-                }
-            }
-            else if (this->targetFormatType == FormatPCM24In32) {
-                int32_t* dst = (int32_t*) data;
-                for (UINT32 i = 0; i < chunkSamples; ++i) {
-                    double s = (double)chunkSpan[i] * (double)vol;
-                    if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
-                    dst[i] = ((int32_t)(s * 8388607.0)) << 8;
-                }
-            }
-            else if (this->targetFormatType == FormatPCM24Packed) {
-                uint8_t* dst = (uint8_t*) data;
-                for (UINT32 i = 0; i < chunkSamples; ++i) {
-                    double s = (double)chunkSpan[i] * (double)vol;
-                    if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
-                    int32_t val = (int32_t)(s * 8388607.0);
-                    dst[3 * i] = val & 0xFF;
-                    dst[3 * i + 1] = (val >> 8) & 0xFF;
-                    dst[3 * i + 2] = (val >> 16) & 0xFF;
-                }
-            }
-            else if (this->targetFormatType == FormatPCM16) {
-                int16_t* dst = (int16_t*) data;
-                for (UINT32 i = 0; i < chunkSamples; ++i) {
-                    double s = (double)chunkSpan[i] * (double)vol;
-                    if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
-                    dst[i] = (int16_t)(s * 32767.0);
-                }
-            }
+            this->ConvertAudioData(chunkSpan, data, vol);
 
             size_t bytesPerFrame = this->waveFormat.Format.nBlockAlign;
             size_t bytesWritten = (size_t)chunkSize * bytesPerFrame;
@@ -938,46 +916,7 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
             BYTE *data = nullptr;
             if (this->renderClient->GetBuffer(chunkSize, &data) == S_OK) {
                 float vol = (float)this->volume * this->headroomMultiplier;
-
-                if (this->targetFormatType == FormatFloat32) {
-                    float* dst = (float*) data;
-                    for (UINT32 i = 0; i < chunkSamples; ++i) dst[i] = chunkSpan[i] * vol;
-                }
-                else if (this->targetFormatType == FormatPCM32) {
-                    int32_t* dst = (int32_t*) data;
-                    for (UINT32 i = 0; i < chunkSamples; ++i) {
-                        double s = (double)chunkSpan[i] * (double)vol;
-                        if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
-                        dst[i] = (int32_t)(s * 2147483647.0);
-                    }
-                }
-                else if (this->targetFormatType == FormatPCM24In32) {
-                    int32_t* dst = (int32_t*) data;
-                    for (UINT32 i = 0; i < chunkSamples; ++i) {
-                        double s = (double)chunkSpan[i] * (double)vol;
-                        if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
-                        dst[i] = ((int32_t)(s * 8388607.0)) << 8;
-                    }
-                }
-                else if (this->targetFormatType == FormatPCM24Packed) {
-                    uint8_t* dst = (uint8_t*) data;
-                    for (UINT32 i = 0; i < chunkSamples; ++i) {
-                        double s = (double)chunkSpan[i] * (double)vol;
-                        if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
-                        int32_t val = (int32_t)(s * 8388607.0);
-                        dst[3 * i] = val & 0xFF;
-                        dst[3 * i + 1] = (val >> 8) & 0xFF;
-                        dst[3 * i + 2] = (val >> 16) & 0xFF;
-                    }
-                }
-                else if (this->targetFormatType == FormatPCM16) {
-                    int16_t* dst = (int16_t*) data;
-                    for (UINT32 i = 0; i < chunkSamples; ++i) {
-                        double s = (double)chunkSpan[i] * (double)vol;
-                        if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
-                        dst[i] = (int16_t)(s * 32767.0);
-                    }
-                }
+                this->ConvertAudioData(chunkSpan, data, vol);
 
                 size_t bytesPerFrame = this->waveFormat.Format.nBlockAlign;
                 size_t bytesWritten = (size_t)chunkSize * bytesPerFrame;

@@ -107,6 +107,7 @@ class WasapiExclusiveOut : public IOutput {
         HRESULT InitializeAudioClientPolling(REFERENCE_TIME bufferDuration, REFERENCE_TIME periodicity, WAVEFORMATEX* format);
         void Reset();
         IMMDevice* GetPreferredDevice();
+        void ConvertAudioData(std::span<const float> chunkSpan, BYTE* data, float vol) const noexcept;
 
         IMMDeviceEnumerator *enumerator;
         IMMDevice *device;
