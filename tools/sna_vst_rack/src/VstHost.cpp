@@ -1178,23 +1178,29 @@ void VstChain::ProcessRange(size_t startIdx, size_t endIdx, float* interleavedBu
     if (startIdx >= plugins.size() || startIdx >= endIdx) return;
 
     size_t limit = (std::min)(endIdx, plugins.size());
+    size_t channels = static_cast<size_t>(numChannels);
+    size_t samples = static_cast<size_t>(numSamples);
 
-    if (planarChannels.size() != (size_t)numChannels) {
-        planarChannels.resize(numChannels);
-        planarChannelPointers.resize(numChannels);
+    size_t requiredElements = channels * samples;
+    if (planarData.size() < requiredElements) {
+        planarData.resize(requiredElements);
+    }
+    if (planarChannelPointers.size() != channels) {
+        planarChannelPointers.resize(channels);
     }
 
-    for (int c = 0; c < numChannels; ++c) {
-        if ((int)planarChannels[c].size() < numSamples) {
-            planarChannels[c].resize(numSamples);
-        }
-        planarChannelPointers[c] = planarChannels[c].data();
+    using Extents2D = std::dextents<size_t, 2>;
+    std::mdspan<float, Extents2D, std::layout_right> planarView(planarData.data(), channels, samples);
+    std::mdspan<const float, Extents2D, std::layout_right> interleavedView(interleavedBuffer, samples, channels);
+
+    for (size_t c = 0; c < channels; ++c) {
+        planarChannelPointers[c] = &planarView[c, 0];
     }
 
-    // De-interleave
-    for (int i = 0; i < numSamples; ++i) {
-        for (int c = 0; c < numChannels; ++c) {
-            planarChannels[c][i] = interleavedBuffer[i * numChannels + c];
+    // De-interleave with std::mdspan
+    for (size_t i = 0; i < samples; ++i) {
+        for (size_t c = 0; c < channels; ++c) {
+            planarView[c, i] = interleavedView[i, c];
         }
     }
 
@@ -1206,24 +1212,25 @@ void VstChain::ProcessRange(size_t startIdx, size_t endIdx, float* interleavedBu
             int offset = 0;
             while (offset < numSamples) {
                 int chunkSize = (std::min)(targetBlockSize, numSamples - offset);
-                for (int c = 0; c < numChannels; ++c) {
-                    planarChannelPointers[c] = planarChannels[c].data() + offset;
+                for (size_t c = 0; c < channels; ++c) {
+                    planarChannelPointers[c] = &planarView[c, static_cast<size_t>(offset)];
                 }
                 plugin->Process(planarChannelPointers.data(), planarChannelPointers.data(), chunkSize, numChannels);
                 offset += chunkSize;
             }
         } else {
-            for (int c = 0; c < numChannels; ++c) {
-                planarChannelPointers[c] = planarChannels[c].data();
+            for (size_t c = 0; c < channels; ++c) {
+                planarChannelPointers[c] = &planarView[c, 0];
             }
             plugin->Process(planarChannelPointers.data(), planarChannelPointers.data(), numSamples, numChannels);
         }
     }
 
-    // Interleave back
-    for (int i = 0; i < numSamples; ++i) {
-        for (int c = 0; c < numChannels; ++c) {
-            interleavedBuffer[i * numChannels + c] = planarChannels[c][i];
+    // Interleave back with std::mdspan
+    std::mdspan<float, Extents2D, std::layout_right> outInterleavedView(interleavedBuffer, samples, channels);
+    for (size_t i = 0; i < samples; ++i) {
+        for (size_t c = 0; c < channels; ++c) {
+            outInterleavedView[i, c] = planarView[c, i];
         }
     }
 }

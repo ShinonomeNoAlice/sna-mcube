@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <chrono>
 #include <limits>
+#include <mdspan>
 #include <Windows.h>
 
 #include "public.sdk/source/vst/hosting/module.h"
@@ -205,6 +206,6 @@ private:
 
     static LRESULT CALLBACK ChainWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
 
-    std::vector<std::vector<float>> planarChannels;
+    std::vector<float> planarData;
     std::vector<float*> planarChannelPointers;
 };
