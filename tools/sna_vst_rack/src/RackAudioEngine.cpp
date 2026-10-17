@@ -2,6 +2,9 @@
 #include "PresetManager.h"
 #include <iostream>
 #include <cmath>
+#include <algorithm>
+#include <xmmintrin.h>
+#include <pmmintrin.h>
 #include <Functiondiscoverykeys_devpkey.h>
 
 #ifndef AUDCLNT_STREAMFLAGS_EVENTCALLBACK
@@ -776,8 +779,18 @@ bool RackAudioEngine::IsConnectedToMusikcube() const {
 void RackAudioEngine::AudioThreadProc() {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 
+    // Eliminate microcode exceptions on decaying tails, lookahead FIR, and limiter releases
+    _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
+    _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
+
+    // Protect 10ms hardware buffer against scheduling jitter and DPC preemption
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+
     DWORD taskIndex = 0;
     mmcssHandle = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
+    if (mmcssHandle) {
+        AvSetMmThreadPriority(mmcssHandle, AVRT_PRIORITY_CRITICAL);
+    }
 
     bool wasapiStopped = true;
     bool wasapiPaused = false;
@@ -1352,32 +1365,42 @@ bool RackAudioEngine::RenderNextBlock(UINT32 framesNeeded) {
             int32_t* dst = reinterpret_cast<int32_t*>(pData);
             for (size_t i = 0; i < totalSamples; ++i) {
                 double s = dspProcessBuffer[i] * clientVol;
-                if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
-                dst[i] = static_cast<int32_t>(s * 2147483647.0);
+                double clamped = (s > 1.0) ? 1.0 : ((s < -1.0) ? -1.0 : s);
+                dst[i] = (clamped >= 0.0)
+                    ? static_cast<int32_t>(clamped * 2147483647.0)
+                    : static_cast<int32_t>(clamped * 2147483648.0);
             }
         } else if (targetFormat == FormatPCM24In32) {
             int32_t* dst = reinterpret_cast<int32_t*>(pData);
             for (size_t i = 0; i < totalSamples; ++i) {
                 double s = dspProcessBuffer[i] * clientVol;
-                if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
-                dst[i] = (static_cast<int32_t>(s * 8388607.0)) << 8;
+                double clamped = (s > 1.0) ? 1.0 : ((s < -1.0) ? -1.0 : s);
+                int32_t val32 = (clamped >= 0.0)
+                    ? static_cast<int32_t>(clamped * 2147483647.0)
+                    : static_cast<int32_t>(clamped * 2147483648.0);
+                dst[i] = static_cast<int32_t>(static_cast<uint32_t>(val32) & 0xFFFFFF00u);
             }
         } else if (targetFormat == FormatPCM24Packed) {
             uint8_t* dst = pData;
             for (size_t i = 0; i < totalSamples; ++i) {
                 double s = dspProcessBuffer[i] * clientVol;
-                if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
-                int32_t val = static_cast<int32_t>(s * 8388607.0);
-                dst[3 * i] = val & 0xFF;
-                dst[3 * i + 1] = (val >> 8) & 0xFF;
-                dst[3 * i + 2] = (val >> 16) & 0xFF;
+                double clamped = (s > 1.0) ? 1.0 : ((s < -1.0) ? -1.0 : s);
+                int32_t val = (clamped >= 0.0)
+                    ? static_cast<int32_t>(clamped * 8388607.0)
+                    : static_cast<int32_t>(clamped * 8388608.0);
+                uint32_t uval = static_cast<uint32_t>(val);
+                dst[3 * i]     = static_cast<uint8_t>(uval & 0xFF);
+                dst[3 * i + 1] = static_cast<uint8_t>((uval >> 8) & 0xFF);
+                dst[3 * i + 2] = static_cast<uint8_t>((uval >> 16) & 0xFF);
             }
         } else if (targetFormat == FormatPCM16) {
             int16_t* dst = reinterpret_cast<int16_t*>(pData);
             for (size_t i = 0; i < totalSamples; ++i) {
                 double s = dspProcessBuffer[i] * clientVol;
-                if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
-                dst[i] = static_cast<int16_t>(s * 32767.0);
+                double clamped = (s > 1.0) ? 1.0 : ((s < -1.0) ? -1.0 : s);
+                dst[i] = (clamped >= 0.0)
+                    ? static_cast<int16_t>(clamped * 32767.0)
+                    : static_cast<int16_t>(clamped * 32768.0);
             }
         }
         renderClient->ReleaseBuffer(framesNeeded, 0);
