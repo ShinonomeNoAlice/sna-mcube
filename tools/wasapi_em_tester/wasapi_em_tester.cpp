@@ -2,6 +2,7 @@
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <Functiondiscoverykeys_devpkey.h>
+#include <format>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -52,9 +53,7 @@ std::string GetStatusString(HRESULT hr) {
         case E_OUTOFMEMORY: return "OUTOFMEMORY";
         case E_FAIL: return "FAIL";
         default: {
-            char buf[32];
-            sprintf_s(buf, "0x%08X", hr);
-            return std::string(buf);
+            return std::format("0x{:08X}", static_cast<uint32_t>(hr));
         }
     }
 }
@@ -118,14 +117,14 @@ public:
         for (size_t i = 0; i < cols; ) {
             if (i == 5) { // Req Buffer (HNS & ms combined)
                 size_t combined_width = col_widths[5] + col_widths[6] + 3;
-                std::cout << " " << PadRight(headers1_[5], combined_width) << " |";
+                std::cout << std::format(" {:<{}} |", headers1_[5], combined_width);
                 i += 2;
             } else if (i == 7) { // Req Period (HNS & ms combined)
                 size_t combined_width = col_widths[7] + col_widths[8] + 3;
-                std::cout << " " << PadRight(headers1_[7], combined_width) << " |";
+                std::cout << std::format(" {:<{}} |", headers1_[7], combined_width);
                 i += 2;
             } else {
-                std::cout << " " << PadRight(headers1_[i], col_widths[i]) << " |";
+                std::cout << std::format(" {:<{}} |", headers1_[i], col_widths[i]);
                 i += 1;
             }
         }
@@ -135,7 +134,7 @@ public:
         std::cout << "|";
         for (size_t i = 0; i < cols; ++i) {
             std::string val = (i < headers2_.size()) ? headers2_[i] : "";
-            std::cout << " " << PadRight(val, col_widths[i]) << " |";
+            std::cout << std::format(" {:<{}} |", val, col_widths[i]);
         }
         std::cout << "\n";
 
@@ -155,7 +154,7 @@ public:
             std::cout << "|";
             for (size_t i = 0; i < cols; ++i) {
                 std::string val = (i < row.size()) ? row[i] : "";
-                std::cout << " " << PadRight(val, col_widths[i]) << " |";
+                std::cout << std::format(" {:<{}} |", val, col_widths[i]);
             }
             std::cout << "\n";
         }
@@ -203,10 +202,6 @@ private:
         res += "\"";
         return res;
     }
-    static std::string PadRight(const std::string& str, size_t width) {
-        if (str.size() >= width) return str;
-        return str + std::string(width - str.size(), ' ');
-    }
 
     std::vector<std::string> headers1_;
     std::vector<std::string> headers2_;
@@ -215,9 +210,7 @@ private:
 
 // Formats REFERENCE_TIME (100-nanosecond units) to a readable string
 std::string FormatHns(REFERENCE_TIME hns) {
-    char buf[64];
-    sprintf_s(buf, "%lld (%.1f ms)", hns, hns / 10000.0);
-    return std::string(buf);
+    return std::format("{} ({:.1f} ms)", hns, hns / 10000.0);
 }
 
 // Formats REFERENCE_TIME (100-nanosecond units) as HNS string value
@@ -227,9 +220,7 @@ std::string FormatHnsValue(REFERENCE_TIME hns) {
 
 // Formats REFERENCE_TIME (100-nanosecond units) as ms string value (1 decimal place)
 std::string FormatMsValue(REFERENCE_TIME hns) {
-    char buf[32];
-    sprintf_s(buf, "%.1f", hns / 10000.0);
-    return std::string(buf);
+    return std::format("{:.1f}", hns / 10000.0);
 }
 
 struct FormatDef {
