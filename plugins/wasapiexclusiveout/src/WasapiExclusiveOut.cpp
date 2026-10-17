@@ -55,6 +55,8 @@
 #include <concepts>
 #include <bit>
 #include <array>
+#include <format>
+#include <source_location>
 
 #define PREF_DEVICE_ID "device_id"
 #define PREF_ENDPOINT_ROUTING "enable_audio_endpoint_routing"
@@ -130,56 +132,56 @@ static std::string GetLogPath() {
     return "";
 }
 
-void LogInfo(const std::string& message) {
+void LogInfo(const std::string& message, const std::source_location location = std::source_location::current()) {
     if (::debug) {
         ::debug->Info("WasapiExclusiveOut", message.c_str());
     }
     if (traceLoggingEnabled()) {
         std::string path = GetLogPath();
-        if (path.size() > 0) {
+        if (!path.empty()) {
             std::ofstream log(path, std::ios::app);
             if (log) {
-                log << "[INFO] " << message << std::endl;
+                log << std::format("[INFO] [{}:{}] {}\n", location.file_name(), location.line(), message);
             }
         }
     }
 }
 
-void LogWarning(const std::string& message) {
+void LogWarning(const std::string& message, const std::source_location location = std::source_location::current()) {
     if (::debug) {
         ::debug->Warning("WasapiExclusiveOut", message.c_str());
     }
     if (traceLoggingEnabled()) {
         std::string path = GetLogPath();
-        if (path.size() > 0) {
+        if (!path.empty()) {
             std::ofstream log(path, std::ios::app);
             if (log) {
-                log << "[WARNING] " << message << std::endl;
+                log << std::format("[WARNING] [{}:{}] {}\n", location.file_name(), location.line(), message);
             }
         }
     }
 }
 
-void LogError(const std::string& message) {
+void LogError(const std::string& message, const std::source_location location = std::source_location::current()) {
     if (::debug) {
         ::debug->Error("WasapiExclusiveOut", message.c_str());
     }
     std::string path = GetLogPath();
-    if (path.size() > 0) {
+    if (!path.empty()) {
         std::ofstream log(path, std::ios::app);
         if (log) {
-            log << "[ERROR] " << message << std::endl;
+            log << std::format("[ERROR] [{}:{}] {}\n", location.file_name(), location.line(), message);
         }
     }
 }
 
-void LogDebug(const std::string& message) {
+void LogDebug(const std::string& message, const std::source_location location = std::source_location::current()) {
     if (traceLoggingEnabled()) {
         std::string path = GetLogPath();
-        if (path.size() > 0) {
+        if (!path.empty()) {
             std::ofstream log(path, std::ios::app);
             if (log) {
-                log << "[DEBUG] " << message << std::endl;
+                log << std::format("[DEBUG] [{}:{}] {}\n", location.file_name(), location.line(), message);
             }
         }
     }
@@ -215,20 +217,16 @@ static inline std::string HresultToString(HRESULT hr) {
         case E_OUTOFMEMORY: return "0x8007000E (E_OUTOFMEMORY)";
         case E_FAIL: return "0x80004005 (E_FAIL)";
         default: {
-            char buf[32];
-            sprintf_s(buf, "0x%08X", hr);
-            return std::string(buf);
+            return std::format("0x{:08X}", static_cast<uint32_t>(hr));
         }
     }
 }
 
 static inline std::string GuidToString(GUID guid) {
-    char buf[64];
-    sprintf_s(buf, "%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X",
+    return std::format("{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
         guid.Data1, guid.Data2, guid.Data3,
         guid.Data4[0], guid.Data4[1], guid.Data4[2], guid.Data4[3],
         guid.Data4[4], guid.Data4[5], guid.Data4[6], guid.Data4[7]);
-    return std::string(buf);
 }
 
 static inline std::string SubFormatToString(GUID guid) {
@@ -238,9 +236,7 @@ static inline std::string SubFormatToString(GUID guid) {
 }
 
 static inline std::string FormatHns(REFERENCE_TIME hns) {
-    char buf[64];
-    sprintf_s(buf, "%lld hns (%.1f ms)", (long long)hns, hns / 10000.0);
-    return std::string(buf);
+    return std::format("{} hns ({:.1f} ms)", static_cast<long long>(hns), hns / 10000.0);
 }
 
 static inline std::string FormatTypeName(WasapiExclusiveOut::TargetFormatType type) {
@@ -1656,17 +1652,21 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
                 }
 
                 for (const auto& target : targets) {
-                    ZeroMemory(&wf, sizeof(WAVEFORMATEXTENSIBLE));
-                    wf.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
-                    wf.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
-                    wf.Format.nChannels = channelCount;
-                    wf.Format.wBitsPerSample = target.bitsPerSample;
-                    wf.Format.nSamplesPerSec = targetRate;
-                    wf.Samples.wValidBitsPerSample = target.validBitsPerSample;
-                    wf.Format.nBlockAlign = (wf.Format.wBitsPerSample / 8) * wf.Format.nChannels;
-                    wf.Format.nAvgBytesPerSec = wf.Format.nSamplesPerSec * wf.Format.nBlockAlign;
-                    wf.dwChannelMask = speakerConfig;
-                    wf.SubFormat = target.subFormat;
+                    WORD blockAlign = static_cast<WORD>((target.bitsPerSample / 8) * channelCount);
+                    wf = WAVEFORMATEXTENSIBLE{
+                        .Format = {
+                            .wFormatTag = WAVE_FORMAT_EXTENSIBLE,
+                            .nChannels = channelCount,
+                            .nSamplesPerSec = targetRate,
+                            .nAvgBytesPerSec = targetRate * blockAlign,
+                            .nBlockAlign = blockAlign,
+                            .wBitsPerSample = target.bitsPerSample,
+                            .cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX)
+                        },
+                        .Samples = { .wValidBitsPerSample = target.validBitsPerSample },
+                        .dwChannelMask = speakerConfig,
+                        .SubFormat = target.subFormat
+                    };
 
                     result = this->audioClient->IsFormatSupported(
                         AUDCLNT_SHAREMODE_EXCLUSIVE,
@@ -1869,11 +1869,9 @@ bool WasapiExclusiveOut::Configure(IBuffer *buffer) {
             q_spec.passband_end = prefs ? prefs->GetDouble(PREF_SOXR_CUSTOM_PASSBAND_END, 0.913) : 0.913;
             q_spec.stopband_begin = prefs ? prefs->GetDouble(PREF_SOXR_CUSTOM_STOPBAND_BEGIN, 1.0) : 1.0;
 
-            char buf[256];
-            sprintf_s(buf, "Custom (Precision: %.0f bits, Phase: %.1f%%, Passband End: %.3f, Stopband Begin: %.3f, DoublePrec: %s)",
+            debugQualityName = std::format("Custom (Precision: {:.0f} bits, Phase: {:.1f}%, Passband End: {:.3f}, Stopband Begin: {:.3f}, DoublePrec: {})",
                 q_spec.precision, q_spec.phase_response, q_spec.passband_end, q_spec.stopband_begin,
                 (doublePrec ? "Yes" : "No"));
-            debugQualityName = buf;
         }
         soxr_error_t err;
         this->resampler = soxr_create(
