@@ -380,8 +380,7 @@ bool PresetManager::DeletePreset(const std::string& filePath) {
     return true;
 }
 
-std::vector<InstalledPluginInfo> PresetManager::ScanInstalledPlugins() {
-    std::vector<InstalledPluginInfo> found;
+std::generator<InstalledPluginInfo> PresetManager::EnumerateInstalledPlugins() {
     std::vector<fs::path> searchDirs;
 
     // 1. Program Files\Common Files\VST3
@@ -410,7 +409,7 @@ std::vector<InstalledPluginInfo> PresetManager::ScanInstalledPlugins() {
                 std::string fullStr = p.string();
                 if (std::find(seenPaths.begin(), seenPaths.end(), fullStr) == seenPaths.end()) {
                     seenPaths.push_back(fullStr);
-                    found.push_back({ p.stem().string(), fullStr });
+                    co_yield InstalledPluginInfo{ p.stem().string(), fullStr };
                 }
             } else if (entry.is_directory(ec) && p.extension() == ".vst3") {
                 // Bundle style VST3 directory (e.g. Plugin.vst3/Contents/x86_64-win/Plugin.vst3)
@@ -423,14 +422,19 @@ std::vector<InstalledPluginInfo> PresetManager::ScanInstalledPlugins() {
                 }
                 if (std::find(seenPaths.begin(), seenPaths.end(), targetStr) == seenPaths.end()) {
                     seenPaths.push_back(targetStr);
-                    found.push_back({ p.stem().string(), targetStr });
+                    co_yield InstalledPluginInfo{ p.stem().string(), targetStr };
                 }
             }
         }
     }
+}
 
+std::vector<InstalledPluginInfo> PresetManager::ScanInstalledPlugins() {
+    std::vector<InstalledPluginInfo> found;
+    for (auto&& info : EnumerateInstalledPlugins()) {
+        found.push_back(std::move(info));
+    }
     std::ranges::sort(found);
-
     return found;
 }
 
