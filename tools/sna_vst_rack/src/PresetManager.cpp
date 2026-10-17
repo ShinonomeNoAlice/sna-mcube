@@ -4,6 +4,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <expected>
+#include <format>
 #include <windows.h>
 
 namespace fs = std::filesystem;
@@ -75,17 +77,22 @@ std::string PresetManager::GetDefaultPresetPath() const {
 }
 
 void PresetManager::Initialize() {
-    LoadSessionState();
+    auto res = LoadSessionState();
+    (void)res;
     GetAvailablePresets();
 }
 
-void PresetManager::LoadSessionState() {
+std::expected<void, std::string> PresetManager::LoadSessionState() {
     std::string path = GetSessionStateFilePath();
-    if (!fs::exists(path)) return;
+    if (!fs::exists(path)) {
+        return std::unexpected(std::format("Session state file does not exist: {}", path));
+    }
 
     try {
         std::ifstream file(path);
-        if (!file.is_open()) return;
+        if (!file.is_open()) {
+            return std::unexpected(std::format("Failed to open session state file: {}", path));
+        }
 
         json j;
         file >> j;
@@ -119,8 +126,11 @@ void PresetManager::LoadSessionState() {
                 sessionState.pluginStates[key] = st;
             }
         }
+        return {};
+    } catch (const std::exception& e) {
+        return std::unexpected(std::format("Failed to parse session state: {}", e.what()));
     } catch (...) {
-        // Fallback to default state if parsing fails
+        return std::unexpected(std::format("Unknown error parsing session state: {}", path));
     }
 }
 
@@ -203,13 +213,13 @@ std::string PresetManager::Base64Decode(const std::string& in) {
     return out;
 }
 
-RackPreset PresetManager::LoadPreset(const std::string& path) {
+std::expected<RackPreset, std::string> PresetManager::LoadPreset(const std::string& path) {
+    if (!fs::exists(path)) {
+        return std::unexpected(std::format("Preset file does not exist: {}", path));
+    }
+
     RackPreset preset;
     preset.filePath = path;
-
-    if (!fs::exists(path)) {
-        return preset;
-    }
 
     try {
         auto tomlData = toml::parse_file(path);
@@ -250,11 +260,12 @@ RackPreset PresetManager::LoadPreset(const std::string& path) {
         }
 
         sessionState.lastPresetPath = path;
+        return preset;
+    } catch (const std::exception& e) {
+        return std::unexpected(std::format("Error parsing TOML preset '{}': {}", path, e.what()));
     } catch (...) {
-        // Return empty or partial preset on error
+        return std::unexpected(std::format("Unknown error parsing TOML preset '{}'", path));
     }
-
-    return preset;
 }
 
 static bool WritePresetFile(const std::string& targetPath, const std::string& name, const std::vector<PluginPresetConfig>& plugins, int preOversamplingCount, int preHeadroomCount, const std::string& oversampling, double headroomDb, double yellowThresholdDb) {
@@ -513,10 +524,12 @@ std::vector<RackPreset> PresetManager::GetAvailablePresets() {
                 fs::path canon = fs::canonical(mcToml, ec);
                 if (!ec) {
                     checkedFilePaths.push_back(canon);
-                    RackPreset p = LoadPreset(canon.string());
-                    p.name = "wasapiexclusive_vst (Legacy Musikcube)";
-                    seenPresetNames.push_back(p.name);
-                    cachedPresets.push_back(p);
+                    if (auto res = LoadPreset(canon.string()); res) {
+                        RackPreset p = std::move(*res);
+                        p.name = "wasapiexclusive_vst (Legacy Musikcube)";
+                        seenPresetNames.push_back(p.name);
+                        cachedPresets.push_back(std::move(p));
+                    }
                 }
             }
         }
@@ -544,8 +557,8 @@ std::vector<RackPreset> PresetManager::GetAvailablePresets() {
                 if (std::find(checkedFilePaths.begin(), checkedFilePaths.end(), canonFile) == checkedFilePaths.end()) {
                     checkedFilePaths.push_back(canonFile);
 
-                    RackPreset preset = LoadPreset(canonFile.string());
-                    if (!preset.name.empty()) {
+                    if (auto res = LoadPreset(canonFile.string()); res && !res->name.empty()) {
+                        RackPreset preset = std::move(*res);
                         bool nameDel = false;
                         for (const auto& d : sessionState.deletedPresets) {
                             if (_stricmp(d.c_str(), preset.name.c_str()) == 0) {
@@ -558,7 +571,7 @@ std::vector<RackPreset> PresetManager::GetAvailablePresets() {
                         // Avoid duplicate preset names if copies exist under different directory structures
                         if (std::find(seenPresetNames.begin(), seenPresetNames.end(), preset.name) == seenPresetNames.end()) {
                             seenPresetNames.push_back(preset.name);
-                            cachedPresets.push_back(preset);
+                            cachedPresets.push_back(std::move(preset));
                         }
                     }
                 }

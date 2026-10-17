@@ -1,5 +1,7 @@
 #include "RackAudioEngine.h"
 #include "PresetManager.h"
+#include <format>
+#include <expected>
 #include <iostream>
 #include <cmath>
 #include <algorithm>
@@ -234,7 +236,7 @@ static HRESULT InitializeAudioClientWithAlignment(
 }
 
 
-bool RackAudioEngine::InitWasapiDac() {
+std::expected<void, std::string> RackAudioEngine::InitWasapiDac() {
     std::lock_guard<std::recursive_mutex> lock(dacMutex);
     CloseWasapiDac();
 
@@ -250,7 +252,9 @@ bool RackAudioEngine::InitWasapiDac() {
     HRESULT hr = CoCreateInstance(
         __uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
         __uuidof(IMMDeviceEnumerator), out_ptr(enumerator));
-    if (FAILED(hr)) return false;
+    if (FAILED(hr)) {
+        return std::unexpected(std::format("CoCreateInstance failed for MMDeviceEnumerator (HRESULT 0x{:08X})", static_cast<unsigned long>(hr)));
+    }
 
     if (!selectedDeviceId.empty()) {
         std::wstring wId = utf8ToUtf16(selectedDeviceId);
@@ -270,7 +274,7 @@ bool RackAudioEngine::InitWasapiDac() {
     if (FAILED(hr) || !device) {
         dacDeviceName = "No Audio Device Available";
         activeDeviceId.clear();
-        return false;
+        return std::unexpected(std::format("GetDefaultAudioEndpoint failed or no audio device available (HRESULT 0x{:08X})", static_cast<unsigned long>(hr)));
     }
 
     LPWSTR pActiveId = nullptr;
@@ -342,9 +346,10 @@ bool RackAudioEngine::InitWasapiDac() {
     IAudioClient* probeClient = nullptr;
     hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, out_ptr(probeClient));
     if (FAILED(hr) || !probeClient) {
-        LogError("Failed to activate IAudioClient");
+        std::string err = std::format("Failed to activate IAudioClient (HRESULT 0x{:08X})", static_cast<unsigned long>(hr));
+        LogError(err);
         dacDeviceName = "No Audio Device Available";
-        return false;
+        return std::unexpected(err);
     }
 
     REFERENCE_TIME defaultPeriod = 0, minimumPeriod = 0;
@@ -410,13 +415,15 @@ bool RackAudioEngine::InitWasapiDac() {
     probeClient = nullptr;
 
     if (!formatFound || !audioClient) {
+        std::string err;
         if (deviceInUseDetected) {
-            LogError("DAC device is in use by another application in Exclusive Mode (AUDCLNT_E_DEVICE_IN_USE): " + dacDeviceName);
+            err = "DAC device is in use by another application in Exclusive Mode (AUDCLNT_E_DEVICE_IN_USE): " + dacDeviceName;
         } else {
-            LogError("Failed to negotiate exclusive mode format with DAC: " + dacDeviceName);
+            err = "Failed to negotiate exclusive mode format with DAC: " + dacDeviceName;
         }
+        LogError(err);
         dacDeviceName = "No Audio Device Available";
-        return false;
+        return std::unexpected(err);
     }
 
     configuredDacRate = chosenRate;
@@ -424,7 +431,9 @@ bool RackAudioEngine::InitWasapiDac() {
     waveFormat = chosenWf;
 
     hr = audioClient->GetBufferSize(&outputBufferFrames);
-    if (FAILED(hr)) return false;
+    if (FAILED(hr)) {
+        return std::unexpected(std::format("audioClient->GetBufferSize failed (HRESULT 0x{:08X})", static_cast<unsigned long>(hr)));
+    }
 
     // Cache the exact aligned duration so that resume-from-pause can pass it
     // directly and skip the AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED two-pass retry.
@@ -444,10 +453,14 @@ bool RackAudioEngine::InitWasapiDac() {
 
     hAudioEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     hr = audioClient->SetEventHandle(hAudioEvent);
-    if (FAILED(hr)) return false;
+    if (FAILED(hr)) {
+        return std::unexpected(std::format("audioClient->SetEventHandle failed (HRESULT 0x{:08X})", static_cast<unsigned long>(hr)));
+    }
 
     hr = audioClient->GetService(__uuidof(IAudioRenderClient), out_ptr(renderClient));
-    if (FAILED(hr)) return false;
+    if (FAILED(hr)) {
+        return std::unexpected(std::format("audioClient->GetService(IAudioRenderClient) failed (HRESULT 0x{:08X})", static_cast<unsigned long>(hr)));
+    }
 
     // Prefill silence buffer
     BYTE* pData = nullptr;
@@ -459,8 +472,9 @@ bool RackAudioEngine::InitWasapiDac() {
 
     hr = audioClient->Start();
     if (FAILED(hr)) {
-        LogError("audioClient->Start failed: " + std::to_string(hr));
-        return false;
+        std::string err = std::format("audioClient->Start failed (HRESULT 0x{:08X})", static_cast<unsigned long>(hr));
+        LogError(err);
+        return std::unexpected(err);
     }
 
     // DAC Settling Time: set frames to be primed with silence asynchronously in audio thread
@@ -495,7 +509,7 @@ bool RackAudioEngine::InitWasapiDac() {
         PresetManager::Instance().SaveSessionState();
     }
 
-    return true;
+    return {};
 }
 
 void RackAudioEngine::CloseWasapiDac() {
@@ -558,38 +572,42 @@ bool RackAudioEngine::Start() {
     preOversamplingCount = session.preOversamplingCount;
     preHeadroomCount = session.preHeadroomCount;
 
-    if (!InitWasapiDac()) {
+    if (auto initRes = InitWasapiDac(); !initRes) {
         if (!selectedDeviceId.empty()) {
-            LogWarning("InitWasapiDac failed on Start() with selected device, falling back to default device");
+            LogWarning(std::format("InitWasapiDac failed on Start() with selected device '{}': {}, falling back to default device", selectedDeviceId, initRes.error()));
             selectedDeviceId.clear();
             PresetManager::Instance().GetSessionState().dacDeviceId.clear();
             PresetManager::Instance().SaveSessionState();
-            if (!InitWasapiDac()) {
-                LogError("InitWasapiDac failed on Start() even with default device");
+            if (auto fallbackRes = InitWasapiDac(); !fallbackRes) {
+                LogError(std::format("InitWasapiDac failed on Start() even with default device: {}", fallbackRes.error()));
             }
         } else {
-            LogError("InitWasapiDac failed on Start()");
+            LogError(std::format("InitWasapiDac failed on Start(): {}", initRes.error()));
         }
     }
 
     std::string presetPath = PresetManager::Instance().GetDefaultPresetPath();
     if (!presetPath.empty()) {
-        auto preset = PresetManager::Instance().LoadPreset(presetPath);
-        preOversamplingCount = preset.preOversamplingCount;
-        preHeadroomCount = preset.preHeadroomCount;
-        vstChain->LoadPreset(preset);
+        auto presetRes = PresetManager::Instance().LoadPreset(presetPath);
+        if (presetRes) {
+            preOversamplingCount = presetRes->preOversamplingCount;
+            preHeadroomCount = presetRes->preHeadroomCount;
+            vstChain->LoadPreset(*presetRes);
 
-        uint32_t inRate = (shmHeader && shmHeader->inputSampleRate > 0) ? shmHeader->inputSampleRate : 44100;
-        int bs = session.vstBlockSize;
-        if (bs < 0) bs = 0;
-        int activeBs = (bs > 0) ? bs : static_cast<int>(outputBufferFrames);
-        size_t total = vstChain->GetPluginCount();
-        size_t split = (std::min)(static_cast<size_t>(std::max(0, preOversamplingCount)), total);
-        if (split > 0) {
-            vstChain->SetSampleRateAndBlockSizeForRange(0, split, static_cast<double>(inRate), activeBs);
-        }
-        if (split < total) {
-            vstChain->SetSampleRateAndBlockSizeForRange(split, total, static_cast<double>(configuredDacRate), activeBs);
+            uint32_t inRate = (shmHeader && shmHeader->inputSampleRate > 0) ? shmHeader->inputSampleRate : 44100;
+            int bs = session.vstBlockSize;
+            if (bs < 0) bs = 0;
+            int activeBs = (bs > 0) ? bs : static_cast<int>(outputBufferFrames);
+            size_t total = vstChain->GetPluginCount();
+            size_t split = (std::min)(static_cast<size_t>(std::max(0, preOversamplingCount)), total);
+            if (split > 0) {
+                vstChain->SetSampleRateAndBlockSizeForRange(0, split, static_cast<double>(inRate), activeBs);
+            }
+            if (split < total) {
+                vstChain->SetSampleRateAndBlockSizeForRange(split, total, static_cast<double>(configuredDacRate), activeBs);
+            }
+        } else {
+            LogError(std::format("Failed to load preset '{}': {}", presetPath, presetRes.error()));
         }
     }
 
@@ -630,9 +648,9 @@ bool RackAudioEngine::RestartDac() {
     CloseWasapiDac();
 
     bool wasPlaying = (GetTransportState() == sna::ipc::TransportPlaying);
-    bool ok = InitWasapiDac();
+    auto ok = InitWasapiDac();
     if (!ok && !selectedDeviceId.empty()) {
-        LogWarning("InitWasapiDac failed for selected device, falling back to default device");
+        LogWarning(std::format("InitWasapiDac failed for selected device '{}' ({}), falling back to default device", selectedDeviceId, ok.error()));
         selectedDeviceId.clear();
         PresetManager::Instance().GetSessionState().dacDeviceId.clear();
         PresetManager::Instance().SaveSessionState();
@@ -646,9 +664,9 @@ bool RackAudioEngine::RestartDac() {
         isRunning.store(true);
         audioThread = std::jthread([this](std::stop_token st) { AudioThreadProc(st); });
     } else {
-        LogError("RestartDac: failed to initialize DAC");
+        LogError(std::format("RestartDac: failed to initialize DAC: {}", ok.error()));
     }
-    return ok;
+    return ok.has_value();
 }
 
 void RackAudioEngine::SetOversamplingMode(const std::string& mode) {
@@ -1051,10 +1069,11 @@ void RackAudioEngine::AudioThreadProc(std::stop_token st) {
             LogWarning("AudioThreadProc: RenderNextBlock failed, attempting DAC stream recovery...");
             CloseWasapiDac();
             Sleep(150);
-            if (InitWasapiDac()) {
+            if (auto recRes = InitWasapiDac(); recRes) {
                 LogInfo("AudioThreadProc: DAC stream recovered successfully");
                 wasapiStopped = true;
             } else {
+                LogWarning(std::format("AudioThreadProc: DAC stream recovery failed: {}", recRes.error()));
                 Sleep(500);
             }
         }

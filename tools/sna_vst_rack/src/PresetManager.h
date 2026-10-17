@@ -5,6 +5,7 @@
 #include <flat_map>
 #include <compare>
 #include <generator>
+#include <expected>
 
 struct PluginPresetConfig {
     std::string path;
@@ -66,7 +67,7 @@ public:
     static PresetManager& Instance();
 
     void Initialize();
-    RackPreset LoadPreset(const std::string& path);
+    std::expected<RackPreset, std::string> LoadPreset(const std::string& path);
     bool SaveCurrentAsPreset(const std::string& name, const std::vector<PluginPresetConfig>& plugins, int preOversamplingCount = 0, int preHeadroomCount = -1, const std::string& oversampling = "Max (Integer Scaling)", double headroomDb = 0.0, double yellowThresholdDb = -6.0);
     bool OverwritePreset(const std::string& filePath, const std::string& name, const std::vector<PluginPresetConfig>& plugins, int preOversamplingCount = 0, int preHeadroomCount = -1, const std::string& oversampling = "Max (Integer Scaling)", double headroomDb = 0.0, double yellowThresholdDb = -6.0);
     bool DeletePreset(const std::string& filePath);
@@ -77,7 +78,7 @@ public:
     static std::string Base64Encode(const std::string& in);
     static std::string Base64Decode(const std::string& in);
 
-    void LoadSessionState();
+    std::expected<void, std::string> LoadSessionState();
     void SaveSessionState();
 
     void UpdatePluginWindowState(const std::string& path, int x, int y, int w, int h, bool showUi);

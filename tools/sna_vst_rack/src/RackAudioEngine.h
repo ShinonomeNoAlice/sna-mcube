@@ -19,6 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <expected>
 
 enum TargetFormatType {
     FormatFloat32,
@@ -94,7 +95,7 @@ private:
     bool InitSharedMemory();
     void CloseSharedMemory();
 
-    bool InitWasapiDac();
+    std::expected<void, std::string> InitWasapiDac();
     void CloseWasapiDac();
 
     void AudioThreadProc(std::stop_token st);
