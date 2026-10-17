@@ -3,6 +3,8 @@
 #include <audioclient.h>
 #include <Functiondiscoverykeys_devpkey.h>
 #include <format>
+#include <print>
+#include <memory>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -16,6 +18,23 @@
 #ifndef AUDCLNT_E_INVALID_STREAM_FLAGS
 #define AUDCLNT_E_INVALID_STREAM_FLAGS ((HRESULT)0x88890021)
 #endif
+
+// COM RAII helper using std::unique_ptr and std::out_ptr
+struct ComDeleter {
+    void operator()(IUnknown* p) const noexcept {
+        if (p) p->Release();
+    }
+};
+template <typename T>
+using ComPtr = std::unique_ptr<T, ComDeleter>;
+
+inline std::string WideToUtf8(std::wstring_view wstr) {
+    if (wstr.empty()) return {};
+    int sizeNeeded = WideCharToMultiByte(CP_UTF8, 0, wstr.data(), static_cast<int>(wstr.size()), nullptr, 0, nullptr, nullptr);
+    std::string result(sizeNeeded, 0);
+    WideCharToMultiByte(CP_UTF8, 0, wstr.data(), static_cast<int>(wstr.size()), result.data(), sizeNeeded, nullptr, nullptr);
+    return result;
+}
 
 // Zero-dependency GUID definitions to avoid linking/header issues
 const GUID MY_KSDATAFORMAT_SUBTYPE_PCM = { 0x00000001, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
@@ -113,72 +132,74 @@ public:
         }
 
         // Print header 1 (with visually merged cells for Req Buffer & Req Period)
-        std::cout << "|";
+        std::string h1 = "|";
         for (size_t i = 0; i < cols; ) {
             if (i == 5) { // Req Buffer (HNS & ms combined)
                 size_t combined_width = col_widths[5] + col_widths[6] + 3;
-                std::cout << std::format(" {:<{}} |", headers1_[5], combined_width);
+                h1 += std::format(" {:<{}} |", headers1_[5], combined_width);
                 i += 2;
             } else if (i == 7) { // Req Period (HNS & ms combined)
                 size_t combined_width = col_widths[7] + col_widths[8] + 3;
-                std::cout << std::format(" {:<{}} |", headers1_[7], combined_width);
+                h1 += std::format(" {:<{}} |", headers1_[7], combined_width);
                 i += 2;
             } else {
-                std::cout << std::format(" {:<{}} |", headers1_[i], col_widths[i]);
+                h1 += std::format(" {:<{}} |", headers1_[i], col_widths[i]);
                 i += 1;
             }
         }
-        std::cout << "\n";
+        std::println("{}", h1);
 
         // Print header 2 (unmerged subheaders HNS and ms)
-        std::cout << "|";
+        std::string h2 = "|";
         for (size_t i = 0; i < cols; ++i) {
             std::string val = (i < headers2_.size()) ? headers2_[i] : "";
-            std::cout << std::format(" {:<{}} |", val, col_widths[i]);
+            h2 += std::format(" {:<{}} |", val, col_widths[i]);
         }
-        std::cout << "\n";
+        std::println("{}", h2);
 
         // Print separator
-        std::cout << "|";
+        std::string sep = "|";
         for (size_t i = 0; i < cols; ++i) {
-            std::cout << " " << std::string(col_widths[i], '-') << " |";
+            sep += std::format(" {} |", std::string(col_widths[i], '-'));
         }
-        std::cout << "\n";
+        std::println("{}", sep);
 
         // Print rows
         for (const auto& row : rows_) {
             if (row.size() == 1 && row[0] == "---") {
-                std::cout << std::string(total_width, '-') << "\n";
+                std::println("{}", std::string(total_width, '-'));
                 continue;
             }
-            std::cout << "|";
+            std::string rowLine = "|";
             for (size_t i = 0; i < cols; ++i) {
                 std::string val = (i < row.size()) ? row[i] : "";
-                std::cout << std::format(" {:<{}} |", val, col_widths[i]);
+                rowLine += std::format(" {:<{}} |", val, col_widths[i]);
             }
-            std::cout << "\n";
+            std::println("{}", rowLine);
         }
     }
 
     void PrintCSV() const {
         size_t cols = headers1_.size();
+        std::string headerLine;
         for (size_t i = 0; i < cols; ++i) {
             std::string headerName = headers1_[i];
             if (i < headers2_.size() && !headers2_[i].empty()) {
                 headerName += " (" + headers2_[i] + ")";
             }
-            std::cout << EscapeCSV(headerName);
-            if (i + 1 < cols) std::cout << ",";
+            headerLine += EscapeCSV(headerName);
+            if (i + 1 < cols) headerLine += ",";
         }
-        std::cout << "\n";
+        std::println("{}", headerLine);
 
         for (const auto& row : rows_) {
             if (row.size() == 1 && row[0] == "---") continue;
-            for (size_t i = 0; i < cols && i < row.size(); ++i) {
-                std::cout << EscapeCSV(row[i]);
-                if (i + 1 < cols) std::cout << ",";
+            std::string rowLine;
+            for (size_t i = 0; i < cols; ++i) {
+                rowLine += EscapeCSV(row[i]);
+                if (i + 1 < cols) rowLine += ",";
             }
-            std::cout << "\n";
+            std::println("{}", rowLine);
         }
     }
 
@@ -260,8 +281,8 @@ HRESULT TestInitializeAndDance(
     outAlignedDuration = 0;
     outAlignedFrames = 0;
 
-    IAudioClient* client = nullptr;
-    HRESULT hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&client);
+    ComPtr<IAudioClient> client;
+    HRESULT hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, std::out_ptr(client));
     if (FAILED(hr)) {
         return hr;
     }
@@ -272,7 +293,7 @@ HRESULT TestInitializeAndDance(
         requestedBuffer,
         requestedPeriod,
         format,
-        NULL
+        nullptr
     );
 
     // Implement the Alignment Dance if AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED is returned
@@ -286,10 +307,9 @@ HRESULT TestInitializeAndDance(
             REFERENCE_TIME alignedDuration = static_cast<REFERENCE_TIME>(calc + 0.5);
             outAlignedDuration = alignedDuration;
 
-            client->Release();
-            client = nullptr;
+            client.reset();
 
-            hrSize = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&client);
+            hrSize = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, std::out_ptr(client));
             if (SUCCEEDED(hrSize)) {
                 REFERENCE_TIME newBuffer = alignedDuration;
                 REFERENCE_TIME newPeriod = requestedPeriod;
@@ -303,7 +323,7 @@ HRESULT TestInitializeAndDance(
                     newBuffer,
                     newPeriod,
                     format,
-                    NULL
+                    nullptr
                 );
             } else {
                 hr = hrSize;
@@ -311,11 +331,8 @@ HRESULT TestInitializeAndDance(
         }
     }
 
-    if (client) {
-        if (SUCCEEDED(hr)) {
-            client->Reset();
-        }
-        client->Release();
+    if (client && SUCCEEDED(hr)) {
+        client->Reset();
     }
 
     return hr;
@@ -324,45 +341,44 @@ HRESULT TestInitializeAndDance(
 // Lists active render endpoints and prompts the user or processes index choice
 IMMDevice* GetDeviceByIndexOrPrompt(IMMDeviceEnumerator* enumerator, int requestedIndex, bool listDevicesOnly, bool runCSV) {
     std::ostream& out = runCSV ? std::cerr : std::cout;
-    std::wostream& wout = runCSV ? std::wcerr : std::wcout;
-    IMMDeviceCollection* deviceCollection = nullptr;
+    ComPtr<IMMDeviceCollection> deviceCollection;
     UINT deviceCount = 0;
     IMMDevice* selectedDevice = nullptr;
 
-    HRESULT hr = enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &deviceCollection);
+    HRESULT hr = enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, std::out_ptr(deviceCollection));
     if (FAILED(hr)) {
         out << "Failed to enumerate audio endpoints.\n";
         return nullptr;
     }
 
     if (FAILED(deviceCollection->GetCount(&deviceCount))) {
-        deviceCollection->Release();
         return nullptr;
     }
 
     out << "Available Audio Render Devices:\n";
     for (UINT i = 0; i < deviceCount; i++) {
-        IMMDevice* dev = nullptr;
-        if (SUCCEEDED(deviceCollection->Item(i, &dev))) {
-            IPropertyStore* propStore = nullptr;
+        ComPtr<IMMDevice> dev;
+        if (SUCCEEDED(deviceCollection->Item(i, std::out_ptr(dev)))) {
+            ComPtr<IPropertyStore> propStore;
             std::wstring friendlyNameStr = L"Unknown Device";
-            if (SUCCEEDED(dev->OpenPropertyStore(STGM_READ, &propStore))) {
+            if (SUCCEEDED(dev->OpenPropertyStore(STGM_READ, std::out_ptr(propStore)))) {
                 PROPVARIANT friendlyName;
                 PropVariantInit(&friendlyName);
                 if (SUCCEEDED(propStore->GetValue(PKEY_Device_FriendlyName, &friendlyName))) {
                     friendlyNameStr = friendlyName.pwszVal;
                     PropVariantClear(&friendlyName);
                 }
-                propStore->Release();
             }
-            wout << L"  Device [" << i << L"]: " << friendlyNameStr << L"\n";
-            dev->Release();
+            if (runCSV) {
+                std::println(stderr, "  Device [{}]: {}", i, WideToUtf8(friendlyNameStr));
+            } else {
+                std::println("  Device [{}]: {}", i, WideToUtf8(friendlyNameStr));
+            }
         }
     }
     out << "====================================\n\n";
 
     if (listDevicesOnly) {
-        deviceCollection->Release();
         return nullptr;
     }
 
@@ -397,7 +413,6 @@ IMMDevice* GetDeviceByIndexOrPrompt(IMMDeviceEnumerator* enumerator, int request
         }
     }
 
-    deviceCollection->Release();
     return selectedDevice;
 }
 
@@ -463,13 +478,13 @@ std::vector<FormatDef> GenerateFormats(bool runAdvanced) {
 }
 
 void PrintHelp() {
-    std::cout << "Usage: wasapi_em_tester [options]\n\n";
-    std::cout << "Options:\n";
-    std::cout << "  -h, --help             Show this help message and exit\n";
-    std::cout << "  -l, --list-devices     List all active audio render devices and exit\n";
-    std::cout << "  -d, --device <index>   Test the device at the specified index\n";
-    std::cout << "  -a, --advanced         Run advanced format and sample rate tests\n";
-    std::cout << "  -c, --csv              Output the capability matrix in CSV format\n\n";
+    std::println("Usage: wasapi_em_tester [options]\n");
+    std::println("Options:");
+    std::println("  -h, --help             Show this help message and exit");
+    std::println("  -l, --list-devices     List all active audio render devices and exit");
+    std::println("  -d, --device <index>   Test the device at the specified index");
+    std::println("  -a, --advanced         Run advanced format and sample rate tests");
+    std::println("  -c, --csv              Output the capability matrix in CSV format\n");
 }
 
 int main(int argc, char* argv[]) {
@@ -494,67 +509,63 @@ int main(int argc, char* argv[]) {
             try {
                 deviceIndex = std::stoi(argv[++i]);
             } catch (...) {
-                std::cout << "Invalid device index specified.\n";
+                std::println("Invalid device index specified.");
                 return 1;
             }
         }
     }
 
     if (!runCSV) {
-        std::cout << "WASAPI Exclusive Mode Capability Matrix Test Suite\n";
-        std::cout << "==================================================\n";
+        std::println("WASAPI Exclusive Mode Capability Matrix Test Suite");
+        std::println("==================================================");
     }
 
     HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
     if (FAILED(hr)) {
-        std::cout << "CoInitializeEx failed: " << GetStatusString(hr) << "\n";
+        std::println("CoInitializeEx failed: {}", GetStatusString(hr));
         return 1;
     }
 
-    IMMDeviceEnumerator* enumerator = nullptr;
+    ComPtr<IMMDeviceEnumerator> enumerator;
     hr = CoCreateInstance(
         __uuidof(MMDeviceEnumerator),
         NULL,
         CLSCTX_ALL,
         __uuidof(IMMDeviceEnumerator),
-        (void**)&enumerator
+        std::out_ptr(enumerator)
     );
     if (FAILED(hr)) {
-        std::cout << "Failed to create MMDeviceEnumerator: " << GetStatusString(hr) << "\n";
+        std::println("Failed to create MMDeviceEnumerator: {}", GetStatusString(hr));
         CoUninitialize();
         return 1;
     }
 
-    IMMDevice* selectedDevice = GetDeviceByIndexOrPrompt(enumerator, deviceIndex, listDevicesOnly, runCSV);
+    ComPtr<IMMDevice> selectedDevice(GetDeviceByIndexOrPrompt(enumerator.get(), deviceIndex, listDevicesOnly, runCSV));
     if (!selectedDevice) {
-        enumerator->Release();
         CoUninitialize();
         return 0;
     }
 
     // Print friendly name of the selected device
-    IPropertyStore* props = nullptr;
-    if (SUCCEEDED(selectedDevice->OpenPropertyStore(STGM_READ, &props))) {
+    ComPtr<IPropertyStore> props;
+    if (SUCCEEDED(selectedDevice->OpenPropertyStore(STGM_READ, std::out_ptr(props)))) {
         PROPVARIANT friendlyName;
         PropVariantInit(&friendlyName);
         if (SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &friendlyName))) {
             if (runCSV) {
-                std::wcerr << L"Testing Device: " << friendlyName.pwszVal << L"\n";
+                std::println(stderr, "Testing Device: {}", WideToUtf8(friendlyName.pwszVal));
             } else {
-                std::wcout << L"Testing Device: " << friendlyName.pwszVal << L"\n";
+                std::println("Testing Device: {}", WideToUtf8(friendlyName.pwszVal));
             }
             PropVariantClear(&friendlyName);
         }
-        props->Release();
     }
 
     // Get startup timings
-    IAudioClient* startupClient = nullptr;
-    hr = selectedDevice->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&startupClient);
+    ComPtr<IAudioClient> startupClient;
+    hr = selectedDevice->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, std::out_ptr(startupClient));
     if (FAILED(hr)) {
-        std::cerr << "Failed to activate startup IAudioClient: " << GetStatusString(hr) << "\n";
-        selectedDevice->Release();
-        enumerator->Release();
+        std::println(std::cerr, "Failed to activate startup IAudioClient: {}", GetStatusString(hr));
         CoUninitialize();
         return 1;
     }
@@ -563,10 +574,7 @@ int main(int argc, char* argv[]) {
     REFERENCE_TIME defPeriodStartup = 0;
     hr = startupClient->GetDevicePeriod(&defPeriodStartup, &minPeriodStartup);
     if (FAILED(hr)) {
-        std::cerr << "Failed to query startup GetDevicePeriod: " << GetStatusString(hr) << "\n";
-        startupClient->Release();
-        selectedDevice->Release();
-        enumerator->Release();
+        std::println(std::cerr, "Failed to query startup GetDevicePeriod: {}", GetStatusString(hr));
         CoUninitialize();
         return 1;
     }
@@ -574,35 +582,32 @@ int main(int argc, char* argv[]) {
     WAVEFORMATEX* mixFormat = nullptr;
     hr = startupClient->GetMixFormat(&mixFormat);
     if (FAILED(hr)) {
-        std::cerr << "Failed to query startup GetMixFormat: " << GetStatusString(hr) << "\n";
-        startupClient->Release();
-        selectedDevice->Release();
-        enumerator->Release();
+        std::println(std::cerr, "Failed to query startup GetMixFormat: {}", GetStatusString(hr));
         CoUninitialize();
         return 1;
     }
 
     DWORD startupSampleRate = mixFormat->nSamplesPerSec;
     if (runCSV) {
-        std::cerr << "Device Startup Mix Format:\n";
-        std::cerr << "  Sample Rate: " << startupSampleRate << " Hz\n";
-        std::cerr << "  Bits Per Sample: " << mixFormat->wBitsPerSample << "\n";
-        std::cerr << "  Channels: " << mixFormat->nChannels << "\n";
-        std::cerr << "Device Startup Periodicity:\n";
-        std::cerr << "  Default Period: " << FormatHns(defPeriodStartup) << "\n";
-        std::cerr << "  Minimum Period: " << FormatHns(minPeriodStartup) << "\n\n";
+        std::println(std::cerr, "Device Startup Mix Format:");
+        std::println(std::cerr, "  Sample Rate: {} Hz", startupSampleRate);
+        std::println(std::cerr, "  Bits Per Sample: {}", mixFormat->wBitsPerSample);
+        std::println(std::cerr, "  Channels: {}", mixFormat->nChannels);
+        std::println(std::cerr, "Device Startup Periodicity:");
+        std::println(std::cerr, "  Default Period: {}", FormatHns(defPeriodStartup));
+        std::println(std::cerr, "  Minimum Period: {}\n", FormatHns(minPeriodStartup));
     } else {
-        std::cout << "Device Startup Mix Format:\n";
-        std::cout << "  Sample Rate: " << startupSampleRate << " Hz\n";
-        std::cout << "  Bits Per Sample: " << mixFormat->wBitsPerSample << "\n";
-        std::cout << "  Channels: " << mixFormat->nChannels << "\n";
-        std::cout << "Device Startup Periodicity:\n";
-        std::cout << "  Default Period: " << FormatHns(defPeriodStartup) << "\n";
-        std::cout << "  Minimum Period: " << FormatHns(minPeriodStartup) << "\n\n";
+        std::println("Device Startup Mix Format:");
+        std::println("  Sample Rate: {} Hz", startupSampleRate);
+        std::println("  Bits Per Sample: {}", mixFormat->wBitsPerSample);
+        std::println("  Channels: {}", mixFormat->nChannels);
+        std::println("Device Startup Periodicity:");
+        std::println("  Default Period: {}", FormatHns(defPeriodStartup));
+        std::println("  Minimum Period: {}\n", FormatHns(minPeriodStartup));
     }
 
     CoTaskMemFree(mixFormat);
-    startupClient->Release();
+    startupClient.reset();
 
     // Generate formats to test
     std::vector<FormatDef> formatsToTest = GenerateFormats(runAdvanced);
@@ -679,12 +684,11 @@ int main(int argc, char* argv[]) {
         wfe.SubFormat = fmt.subFormat;
 
         // Query support
-        IAudioClient* queryClient = nullptr;
-        hr = selectedDevice->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&queryClient);
+        ComPtr<IAudioClient> queryClient;
+        hr = selectedDevice->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, std::out_ptr(queryClient));
         HRESULT supportHr = E_FAIL;
         if (SUCCEEDED(hr)) {
-            supportHr = queryClient->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, (WAVEFORMATEX*)&wfe, NULL);
-            queryClient->Release();
+            supportHr = queryClient->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, (WAVEFORMATEX*)&wfe, nullptr);
         } else {
             supportHr = hr;
         }
@@ -753,7 +757,7 @@ int main(int argc, char* argv[]) {
             UINT32 alignedFrames = 0;
 
             HRESULT testHr = TestInitializeAndDance(
-                selectedDevice,
+                selectedDevice.get(),
                 (WAVEFORMATEX*)&wfe,
                 tc.flags,
                 requestedBuffer,
@@ -836,13 +840,11 @@ int main(int argc, char* argv[]) {
     if (runCSV) {
         table.PrintCSV();
     } else {
-        std::cout << "Exclusive Mode Capability Matrix:\n\n";
+        std::println("Exclusive Mode Capability Matrix:\n");
         table.Print();
-        std::cout << "\n";
+        std::println("");
     }
 
-    selectedDevice->Release();
-    enumerator->Release();
     CoUninitialize();
     return 0;
 }
