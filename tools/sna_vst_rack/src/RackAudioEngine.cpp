@@ -19,6 +19,37 @@ static const GUID KSDATAFORMAT_SUBTYPE_IEEE_FLOAT_GUID =
 static const GUID KSDATAFORMAT_SUBTYPE_PCM_GUID = 
     { 0x00000001, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
 
+namespace sna {
+template <typename Smart, typename Pointer = void*>
+class OutPtrAdapter {
+public:
+    explicit OutPtrAdapter(Smart& smart) noexcept : m_smart(smart), m_ptr(nullptr) {}
+    ~OutPtrAdapter() {
+        if constexpr (std::is_pointer_v<Smart>) {
+            m_smart = static_cast<Smart>(m_ptr);
+        } else {
+            m_smart.reset(static_cast<typename Smart::pointer>(m_ptr));
+        }
+    }
+    OutPtrAdapter(const OutPtrAdapter&) = delete;
+    OutPtrAdapter& operator=(const OutPtrAdapter&) = delete;
+
+    operator void**() noexcept { return &m_ptr; }
+    template <typename T>
+    operator T**() noexcept { return reinterpret_cast<T**>(&m_ptr); }
+
+private:
+    Smart& m_smart;
+    void* m_ptr;
+};
+
+template <typename Smart>
+auto out_ptr(Smart& smart) noexcept {
+    return OutPtrAdapter<Smart>(smart);
+}
+} // namespace sna
+using sna::out_ptr;
+
 static std::wstring utf8ToUtf16(const std::string& utf8str) {
     if (utf8str.empty()) return std::wstring();
     int size = MultiByteToWideChar(CP_UTF8, 0, &utf8str[0], (int)utf8str.size(), NULL, 0);
@@ -167,7 +198,7 @@ static HRESULT InitializeAudioClientWithAlignment(
 {
     if (!dev) return E_POINTER;
     if (!client) {
-        HRESULT actHr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&client);
+        HRESULT actHr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, out_ptr(client));
         if (FAILED(actHr)) return actHr;
     }
 
@@ -187,7 +218,7 @@ static HRESULT InitializeAudioClientWithAlignment(
             client->Release();
             client = nullptr;
 
-            if (SUCCEEDED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&client))) {
+            if (SUCCEEDED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, out_ptr(client)))) {
                 hr = client->Initialize(
                     AUDCLNT_SHAREMODE_EXCLUSIVE,
                     AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
@@ -218,7 +249,7 @@ bool RackAudioEngine::InitWasapiDac() {
 
     HRESULT hr = CoCreateInstance(
         __uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
-        __uuidof(IMMDeviceEnumerator), (void**)&enumerator);
+        __uuidof(IMMDeviceEnumerator), out_ptr(enumerator));
     if (FAILED(hr)) return false;
 
     if (!selectedDeviceId.empty()) {
@@ -309,7 +340,7 @@ bool RackAudioEngine::InitWasapiDac() {
     };
 
     IAudioClient* probeClient = nullptr;
-    hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&probeClient);
+    hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, out_ptr(probeClient));
     if (FAILED(hr) || !probeClient) {
         LogError("Failed to activate IAudioClient");
         dacDeviceName = "No Audio Device Available";
@@ -415,7 +446,7 @@ bool RackAudioEngine::InitWasapiDac() {
     hr = audioClient->SetEventHandle(hAudioEvent);
     if (FAILED(hr)) return false;
 
-    hr = audioClient->GetService(__uuidof(IAudioRenderClient), (void**)&renderClient);
+    hr = audioClient->GetService(__uuidof(IAudioRenderClient), out_ptr(renderClient));
     if (FAILED(hr)) return false;
 
     // Prefill silence buffer
@@ -698,7 +729,7 @@ void RackAudioEngine::SetPreHeadroomCount(int count) {
 std::vector<DacDeviceInfo> RackAudioEngine::GetAvailableOutputDevices() {
     std::vector<DacDeviceInfo> list;
     IMMDeviceEnumerator* pEnum = nullptr;
-    if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void**)&pEnum))) {
+    if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), out_ptr(pEnum)))) {
         IMMDeviceCollection* col = nullptr;
         if (SUCCEEDED(pEnum->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &col))) {
             UINT count = 0;
@@ -920,7 +951,7 @@ void RackAudioEngine::AudioThreadProc(std::stop_token st) {
                         HRESULT hr = InitializeAudioClientWithAlignment(device, audioClient, configuredDacRate, dur, waveFormat);
                         if (SUCCEEDED(hr) && audioClient) {
                             bool ok = SUCCEEDED(audioClient->SetEventHandle(hAudioEvent));
-                            ok = ok && SUCCEEDED(audioClient->GetService(__uuidof(IAudioRenderClient), (void**)&renderClient));
+                            ok = ok && SUCCEEDED(audioClient->GetService(__uuidof(IAudioRenderClient), out_ptr(renderClient)));
                             if (ok) {
                                 audioClient->GetBufferSize(&outputBufferFrames);
                                 if (configuredSettlingMs > 0) {
