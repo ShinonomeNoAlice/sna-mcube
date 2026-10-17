@@ -571,18 +571,18 @@ void WasapiExclusiveOut::Drain() {
                     if (waitRes == WAIT_OBJECT_0) {
                         BYTE* data = nullptr;
                         if (SUCCEEDED(this->renderClient->GetBuffer(this->outputBufferFrames, &data))) {
-                            float* chunkSrc = this->stagingBuffer.data();
                             UINT32 chunkSize = this->outputBufferFrames;
                             UINT32 chunkSamples = chunkSize * currentChannels;
+                            std::span<const float> chunkSpan(this->stagingBuffer.data(), chunkSamples);
                             float vol = (float)this->volume * this->headroomMultiplier;
                             if (this->targetFormatType == FormatFloat32) {
                                 float* dst = (float*) data;
-                                for (UINT32 i = 0; i < chunkSamples; ++i) dst[i] = chunkSrc[i] * vol;
+                                for (UINT32 i = 0; i < chunkSamples; ++i) dst[i] = chunkSpan[i] * vol;
                             }
                             else if (this->targetFormatType == FormatPCM32) {
                                 int32_t* dst = (int32_t*) data;
                                 for (UINT32 i = 0; i < chunkSamples; ++i) {
-                                    double s = (double)chunkSrc[i] * (double)vol;
+                                    double s = (double)chunkSpan[i] * (double)vol;
                                     if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
                                     dst[i] = (int32_t)(s * 2147483647.0);
                                 }
@@ -590,7 +590,7 @@ void WasapiExclusiveOut::Drain() {
                             else if (this->targetFormatType == FormatPCM24In32) {
                                 int32_t* dst = (int32_t*) data;
                                 for (UINT32 i = 0; i < chunkSamples; ++i) {
-                                    double s = (double)chunkSrc[i] * (double)vol;
+                                    double s = (double)chunkSpan[i] * (double)vol;
                                     if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
                                     dst[i] = ((int32_t)(s * 8388607.0)) << 8;
                                 }
@@ -598,7 +598,7 @@ void WasapiExclusiveOut::Drain() {
                             else if (this->targetFormatType == FormatPCM24Packed) {
                                 uint8_t* dst = (uint8_t*) data;
                                 for (UINT32 i = 0; i < chunkSamples; ++i) {
-                                    double s = (double)chunkSrc[i] * (double)vol;
+                                    double s = (double)chunkSpan[i] * (double)vol;
                                     if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
                                     int32_t val = (int32_t)(s * 8388607.0);
                                     dst[3 * i] = val & 0xFF;
@@ -609,7 +609,7 @@ void WasapiExclusiveOut::Drain() {
                             else if (this->targetFormatType == FormatPCM16) {
                                 int16_t* dst = (int16_t*) data;
                                 for (UINT32 i = 0; i < chunkSamples; ++i) {
-                                    double s = (double)chunkSrc[i] * (double)vol;
+                                    double s = (double)chunkSpan[i] * (double)vol;
                                     if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
                                     dst[i] = (int16_t)(s * 32767.0);
                                 }
@@ -659,7 +659,7 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
         return OutputState::FormatError;
     }
 
-    float* src = buffer->BufferPointer();
+    std::span<const float> src(buffer->BufferPointer(), buffer->Samples());
     UINT32 samples = (UINT32)buffer->Samples();
     UINT32 framesToWrite = samples / (UINT32)buffer->Channels();
 
@@ -679,15 +679,16 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
         if (this->resampleBuffer.size() < neededSize) {
             this->resampleBuffer.resize(neededSize);
         }
+        std::span<float> resampleOut(this->resampleBuffer.data(), neededSize);
         
         size_t idone = 0;
         size_t odone = 0;
         soxr_error_t err = soxr_process(
             (soxr_t)this->resampler,
-            buffer->BufferPointer(),
+            src.data(),
             inputFrames,
             &idone,
-            this->resampleBuffer.data(),
+            resampleOut.data(),
             maxOutputFrames,
             &odone
         );
@@ -696,9 +697,9 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
             return OutputState::FormatError;
         }
         
-        src = this->resampleBuffer.data();
         framesToWrite = (UINT32)odone;
         samples = framesToWrite * channels;
+        src = std::span<const float>(this->resampleBuffer.data(), samples);
     }
     
     UINT32 inChannels = (UINT32)buffer->Channels();
@@ -710,15 +711,15 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
         if (this->stereoBuffer.size() < neededSize) {
             this->stereoBuffer.resize(neededSize);
         }
-        float* dstStereo = this->stereoBuffer.data();
+        std::span<float> dstStereo(this->stereoBuffer.data(), neededSize);
         for (UINT32 f = 0; f < framesToWrite; ++f) {
             float s = src[f];
             dstStereo[2 * f] = s;
             dstStereo[2 * f + 1] = s;
         }
-        src = this->stereoBuffer.data();
         currentChannels = 2;
         samples = framesToWrite * 2;
+        src = dstStereo.subspan(0, samples);
     }
 
     // Step 2.5: If we have preserved unplayed frames from a pause with release_device_on_pause,
@@ -822,7 +823,7 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
     if (this->hAudioEvent) {
         // Event-driven mode: buffer incoming audio in stagingBuffer and write in packets of outputBufferFrames
         size_t newSamples = (size_t)framesToWrite * currentChannels;
-        this->stagingBuffer.insert(this->stagingBuffer.end(), src, src + newSamples);
+        this->stagingBuffer.insert(this->stagingBuffer.end(), src.begin(), src.begin() + newSamples);
 
         size_t availableFrames = this->stagingBuffer.size() / currentChannels;
         while (availableFrames >= this->outputBufferFrames && this->state == StatePlaying) {
@@ -838,20 +839,20 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
                 return OutputState::FormatError;
             }
 
-            float* chunkSrc = this->stagingBuffer.data();
             UINT32 chunkSize = this->outputBufferFrames;
             UINT32 chunkSamples = chunkSize * currentChannels;
+            std::span<const float> chunkSpan(this->stagingBuffer.data(), chunkSamples);
 
             float vol = (float)this->volume * this->headroomMultiplier;
 
             if (this->targetFormatType == FormatFloat32) {
                 float* dst = (float*) data;
-                for (UINT32 i = 0; i < chunkSamples; ++i) dst[i] = chunkSrc[i] * vol;
+                for (UINT32 i = 0; i < chunkSamples; ++i) dst[i] = chunkSpan[i] * vol;
             }
             else if (this->targetFormatType == FormatPCM32) {
                 int32_t* dst = (int32_t*) data;
                 for (UINT32 i = 0; i < chunkSamples; ++i) {
-                    double s = (double)chunkSrc[i] * (double)vol;
+                    double s = (double)chunkSpan[i] * (double)vol;
                     if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
                     dst[i] = (int32_t)(s * 2147483647.0);
                 }
@@ -859,7 +860,7 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
             else if (this->targetFormatType == FormatPCM24In32) {
                 int32_t* dst = (int32_t*) data;
                 for (UINT32 i = 0; i < chunkSamples; ++i) {
-                    double s = (double)chunkSrc[i] * (double)vol;
+                    double s = (double)chunkSpan[i] * (double)vol;
                     if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
                     dst[i] = ((int32_t)(s * 8388607.0)) << 8;
                 }
@@ -867,7 +868,7 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
             else if (this->targetFormatType == FormatPCM24Packed) {
                 uint8_t* dst = (uint8_t*) data;
                 for (UINT32 i = 0; i < chunkSamples; ++i) {
-                    double s = (double)chunkSrc[i] * (double)vol;
+                    double s = (double)chunkSpan[i] * (double)vol;
                     if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
                     int32_t val = (int32_t)(s * 8388607.0);
                     dst[3 * i] = val & 0xFF;
@@ -878,7 +879,7 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
             else if (this->targetFormatType == FormatPCM16) {
                 int16_t* dst = (int16_t*) data;
                 for (UINT32 i = 0; i < chunkSamples; ++i) {
-                    double s = (double)chunkSrc[i] * (double)vol;
+                    double s = (double)chunkSpan[i] * (double)vol;
                     if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
                     dst[i] = (int16_t)(s * 32767.0);
                 }
@@ -931,8 +932,8 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
                 break;
             }
 
-            float* chunkSrc = src + (offsetFrames * currentChannels);
             UINT32 chunkSamples = chunkSize * currentChannels;
+            std::span<const float> chunkSpan = src.subspan((size_t)offsetFrames * currentChannels, chunkSamples);
 
             BYTE *data = nullptr;
             if (this->renderClient->GetBuffer(chunkSize, &data) == S_OK) {
@@ -940,12 +941,12 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
 
                 if (this->targetFormatType == FormatFloat32) {
                     float* dst = (float*) data;
-                    for (UINT32 i = 0; i < chunkSamples; ++i) dst[i] = chunkSrc[i] * vol;
+                    for (UINT32 i = 0; i < chunkSamples; ++i) dst[i] = chunkSpan[i] * vol;
                 }
                 else if (this->targetFormatType == FormatPCM32) {
                     int32_t* dst = (int32_t*) data;
                     for (UINT32 i = 0; i < chunkSamples; ++i) {
-                        double s = (double)chunkSrc[i] * (double)vol;
+                        double s = (double)chunkSpan[i] * (double)vol;
                         if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
                         dst[i] = (int32_t)(s * 2147483647.0);
                     }
@@ -953,7 +954,7 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
                 else if (this->targetFormatType == FormatPCM24In32) {
                     int32_t* dst = (int32_t*) data;
                     for (UINT32 i = 0; i < chunkSamples; ++i) {
-                        double s = (double)chunkSrc[i] * (double)vol;
+                        double s = (double)chunkSpan[i] * (double)vol;
                         if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
                         dst[i] = ((int32_t)(s * 8388607.0)) << 8;
                     }
@@ -961,7 +962,7 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
                 else if (this->targetFormatType == FormatPCM24Packed) {
                     uint8_t* dst = (uint8_t*) data;
                     for (UINT32 i = 0; i < chunkSamples; ++i) {
-                        double s = (double)chunkSrc[i] * (double)vol;
+                        double s = (double)chunkSpan[i] * (double)vol;
                         if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
                         int32_t val = (int32_t)(s * 8388607.0);
                         dst[3 * i] = val & 0xFF;
@@ -972,7 +973,7 @@ OutputState WasapiExclusiveOut::Play(IBuffer *buffer, IBufferProvider *provider)
                 else if (this->targetFormatType == FormatPCM16) {
                     int16_t* dst = (int16_t*) data;
                     for (UINT32 i = 0; i < chunkSamples; ++i) {
-                        double s = (double)chunkSrc[i] * (double)vol;
+                        double s = (double)chunkSpan[i] * (double)vol;
                         if (s > 1.0) s = 1.0; else if (s < -1.0) s = -1.0;
                         dst[i] = (int16_t)(s * 32767.0);
                     }

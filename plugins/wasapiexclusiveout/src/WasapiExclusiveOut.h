@@ -39,6 +39,7 @@
 #include <mutex>
 #include <atomic>
 #include <vector>
+#include <span>
 
 #include <mmdeviceapi.h>
 #include <Audioclient.h>
@@ -83,6 +84,14 @@ class WasapiExclusiveOut : public IOutput {
         int GetDefaultSampleRate() override;
 
         void OnDeviceChanged() { this->deviceChanged = true; }
+
+        std::span<float> GetResampleSpan() noexcept { return resampleBuffer; }
+        std::span<const float> GetResampleSpan() const noexcept { return resampleBuffer; }
+        std::span<float> GetStagingSpan() noexcept { return stagingBuffer; }
+        std::span<const float> GetStagingSpan() const noexcept { return stagingBuffer; }
+        std::span<float> GetStereoSpan() noexcept { return stereoBuffer; }
+        std::span<const float> GetStereoSpan() const noexcept { return stereoBuffer; }
+        std::span<const uint8_t> GetRecentOutputSpan() const noexcept { return recentOutputBuffer; }
 
     private:
         enum State {
