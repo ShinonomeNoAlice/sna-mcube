@@ -302,6 +302,7 @@ int real_main(int argc, char* argv[]) {
 
     if (argc > 1 && argv[1] != nullptr && argv[1][0] != '-') {
         PresetManager::Instance().GetSessionState().lastPresetPath = argv[1];
+        PresetManager::Instance().GetSessionState().hasActiveChain = false;
     }
 
     if (!RackAudioEngine::Instance().Start()) {
@@ -312,6 +313,7 @@ int real_main(int argc, char* argv[]) {
     RackTui::Instance().Run();
 
     RackTui::Instance().Shutdown();
+    RackAudioEngine::Instance().SaveActiveChainToSession();
     RackAudioEngine::Instance().Stop();
     PresetManager::Instance().SaveSessionState();
 

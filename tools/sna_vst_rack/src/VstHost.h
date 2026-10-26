@@ -182,6 +182,8 @@ public:
 
     bool AddPlugin(const std::string& vst3Path, const std::string& windowTitle = "", size_t insertAt = (std::numeric_limits<size_t>::max)());
     bool RemovePlugin(size_t index);
+    std::vector<PluginPresetConfig> CapturePluginConfigs();
+    void SyncToSessionState();
 
     double GetCurrentSampleRate() const { return currentSampleRate; }
     int GetCurrentBlockSize() const { return currentBlockSize; }

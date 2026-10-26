@@ -59,6 +59,8 @@ struct SessionState {
     int vstBlockSize = 1024;
     int preOversamplingCount = 0;
     int preHeadroomCount = -1;
+    bool hasActiveChain = false;
+    std::vector<PluginPresetConfig> activeChain;
     std::vector<std::string> deletedPresets;
     std::flat_map<std::string, PluginRuntimeState> pluginStates;
 };

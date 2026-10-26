@@ -1007,6 +1007,9 @@ LRESULT CALLBACK VstPlugin::WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPAR
                     plugin->GetPath(), r.left, r.top, r.right - r.left, r.bottom - r.top, false);
                 plugin->SetShowUi(false);
                 ShowWindow(hwnd, SW_HIDE);
+                if (plugin->chain) {
+                    plugin->chain->SyncToSessionState();
+                }
                 return 0;
             }
             break;
@@ -1031,10 +1034,11 @@ LRESULT CALLBACK VstPlugin::WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPAR
                     std::string pPath = plugin->GetPresetPath();
                     if (!pPath.empty()) {
                         plugin->SavePreset(pPath);
-                        LogInfo("Ctrl+S: Saved preset to " + pPath);
-                    } else {
-                        LogWarning("Ctrl+S: Plugin has no preset path assigned.");
                     }
+                    if (plugin->chain) {
+                        plugin->chain->SyncToSessionState();
+                    }
+                    LogInfo("Ctrl+S: Saved plugin state for '" + plugin->GetWindowTitle() + "' to active session");
                     return 0;
                 }
             }
@@ -1187,6 +1191,44 @@ bool VstChain::RemovePlugin(size_t index) {
     }
     LogInfo("Removed plugin from chain: " + removedName);
     return true;
+}
+
+std::vector<PluginPresetConfig> VstChain::CapturePluginConfigs() {
+    if (hostThreadId != 0 && GetCurrentThreadId() != hostThreadId && msgHwnd) {
+        std::vector<PluginPresetConfig> outConfigs;
+        SendMessage(msgHwnd, WM_USER + 107, reinterpret_cast<WPARAM>(&outConfigs), 0);
+        return outConfigs;
+    }
+
+    std::lock_guard<std::mutex> lock(chainMutex);
+    std::vector<PluginPresetConfig> cfgs;
+    cfgs.reserve(plugins.size());
+    for (auto& p : plugins) {
+        if (!p) continue;
+        PluginPresetConfig c;
+        c.path = p->GetPath();
+        c.presetPath = p->GetPresetPath();
+        std::string rawPreset = p->SavePresetToMemory();
+        if (!rawPreset.empty()) {
+            c.presetData = PresetManager::Base64Encode(rawPreset);
+            p->SetPresetData(c.presetData);
+        } else {
+            c.presetData = p->GetPresetData();
+        }
+        c.windowTitle = p->GetWindowTitle();
+        c.bypass = p->IsBypassed();
+        c.autoload = p->IsAutoloadEnabled();
+        c.showUi = p->GetShowUi();
+        cfgs.push_back(std::move(c));
+    }
+    return cfgs;
+}
+
+void VstChain::SyncToSessionState() {
+    auto& session = PresetManager::Instance().GetSessionState();
+    session.activeChain = CapturePluginConfigs();
+    session.hasActiveChain = true;
+    PresetManager::Instance().SaveSessionState();
 }
 
 size_t VstChain::GetPluginCount() const {
@@ -1415,6 +1457,33 @@ LRESULT CALLBACK VstChain::ChainWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, 
             return TRUE;
         }
         return FALSE;
+    }
+    if (uMsg == (WM_USER + 107)) {
+        auto* outCfgs = reinterpret_cast<std::vector<PluginPresetConfig>*>(wParam);
+        if (outCfgs) {
+            std::lock_guard<std::mutex> lock(chain->chainMutex);
+            outCfgs->clear();
+            outCfgs->reserve(chain->plugins.size());
+            for (auto& p : chain->plugins) {
+                if (!p) continue;
+                PluginPresetConfig c;
+                c.path = p->GetPath();
+                c.presetPath = p->GetPresetPath();
+                std::string rawPreset = p->SavePresetToMemory();
+                if (!rawPreset.empty()) {
+                    c.presetData = PresetManager::Base64Encode(rawPreset);
+                    p->SetPresetData(c.presetData);
+                } else {
+                    c.presetData = p->GetPresetData();
+                }
+                c.windowTitle = p->GetWindowTitle();
+                c.bypass = p->IsBypassed();
+                c.autoload = p->IsAutoloadEnabled();
+                c.showUi = p->GetShowUi();
+                outCfgs->push_back(std::move(c));
+            }
+        }
+        return 0;
     }
 
     return DefWindowProc(hwnd, uMsg, wParam, lParam);

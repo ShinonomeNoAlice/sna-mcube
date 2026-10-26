@@ -591,28 +591,45 @@ bool RackAudioEngine::Start() {
         }
     }
 
-    std::string presetPath = PresetManager::Instance().GetDefaultPresetPath();
-    if (!presetPath.empty()) {
-        auto presetRes = PresetManager::Instance().LoadPreset(presetPath);
-        if (presetRes) {
-            preOversamplingCount = presetRes->preOversamplingCount;
-            preHeadroomCount = presetRes->preHeadroomCount;
-            vstChain->LoadPreset(*presetRes);
+    auto applyChainRates = [&]() {
+        uint32_t inRate = (shmHeader && shmHeader->inputSampleRate > 0) ? shmHeader->inputSampleRate : 44100;
+        int bs = session.vstBlockSize;
+        if (bs < 0) bs = 0;
+        int activeBs = (bs > 0) ? bs : static_cast<int>(outputBufferFrames);
+        size_t total = vstChain->GetPluginCount();
+        size_t split = (std::min)(static_cast<size_t>(std::max(0, preOversamplingCount)), total);
+        if (split > 0) {
+            vstChain->SetSampleRateAndBlockSizeForRange(0, split, static_cast<double>(inRate), activeBs);
+        }
+        if (split < total) {
+            vstChain->SetSampleRateAndBlockSizeForRange(split, total, static_cast<double>(configuredDacRate), activeBs);
+        }
+    };
 
-            uint32_t inRate = (shmHeader && shmHeader->inputSampleRate > 0) ? shmHeader->inputSampleRate : 44100;
-            int bs = session.vstBlockSize;
-            if (bs < 0) bs = 0;
-            int activeBs = (bs > 0) ? bs : static_cast<int>(outputBufferFrames);
-            size_t total = vstChain->GetPluginCount();
-            size_t split = (std::min)(static_cast<size_t>(std::max(0, preOversamplingCount)), total);
-            if (split > 0) {
-                vstChain->SetSampleRateAndBlockSizeForRange(0, split, static_cast<double>(inRate), activeBs);
+    if (session.hasActiveChain) {
+        RackPreset activePreset;
+        activePreset.name = "Active Session";
+        activePreset.plugins = session.activeChain;
+        activePreset.preOversamplingCount = preOversamplingCount;
+        activePreset.preHeadroomCount = preHeadroomCount;
+        activePreset.oversampling = oversamplingMode;
+        activePreset.headroomDb = configuredHeadroomDb;
+        activePreset.yellowThresholdDb = session.yellowThresholdDb;
+        vstChain->LoadPreset(activePreset);
+        applyChainRates();
+    } else {
+        std::string presetPath = PresetManager::Instance().GetDefaultPresetPath();
+        if (!presetPath.empty()) {
+            auto presetRes = PresetManager::Instance().LoadPreset(presetPath);
+            if (presetRes) {
+                preOversamplingCount = presetRes->preOversamplingCount;
+                preHeadroomCount = presetRes->preHeadroomCount;
+                vstChain->LoadPreset(*presetRes);
+                applyChainRates();
+                SaveActiveChainToSession();
+            } else {
+                LogError(std::format("Failed to load preset '{}': {}", presetPath, presetRes.error()));
             }
-            if (split < total) {
-                vstChain->SetSampleRateAndBlockSizeForRange(split, total, static_cast<double>(configuredDacRate), activeBs);
-            }
-        } else {
-            LogError(std::format("Failed to load preset '{}': {}", presetPath, presetRes.error()));
         }
     }
 
@@ -747,6 +764,16 @@ void RackAudioEngine::SetPreHeadroomCount(int count) {
     preHeadroomCount = count;
     PresetManager::Instance().GetSessionState().preHeadroomCount = count;
     PresetManager::Instance().SaveSessionState();
+}
+
+void RackAudioEngine::SaveActiveChainToSession() {
+    if (!vstChain) return;
+    auto& session = PresetManager::Instance().GetSessionState();
+    session.preOversamplingCount = preOversamplingCount;
+    session.preHeadroomCount = preHeadroomCount;
+    session.oversampling = oversamplingMode;
+    session.headroomDb = configuredHeadroomDb;
+    vstChain->SyncToSessionState();
 }
 
 std::vector<DacDeviceInfo> RackAudioEngine::GetAvailableOutputDevices() {

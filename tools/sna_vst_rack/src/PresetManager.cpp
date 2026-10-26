@@ -116,6 +116,24 @@ std::expected<void, std::string> PresetManager::LoadSessionState() {
         if (j.contains("deleted_presets") && j["deleted_presets"].is_array()) {
             sessionState.deletedPresets = j["deleted_presets"].get<std::vector<std::string>>();
         }
+        if (j.contains("active_chain") && j["active_chain"].is_array()) {
+            sessionState.hasActiveChain = true;
+            sessionState.activeChain.clear();
+            for (const auto& item : j["active_chain"]) {
+                if (!item.is_object()) continue;
+                PluginPresetConfig c;
+                if (item.contains("path") && item["path"].is_string()) c.path = item["path"].get<std::string>();
+                if (item.contains("preset") && item["preset"].is_string()) c.presetPath = item["preset"].get<std::string>();
+                if (item.contains("preset_data") && item["preset_data"].is_string()) c.presetData = item["preset_data"].get<std::string>();
+                if (item.contains("window_title") && item["window_title"].is_string()) c.windowTitle = item["window_title"].get<std::string>();
+                if (item.contains("bypass") && item["bypass"].is_boolean()) c.bypass = item["bypass"].get<bool>();
+                if (item.contains("autoload") && item["autoload"].is_boolean()) c.autoload = item["autoload"].get<bool>();
+                if (item.contains("show_ui") && item["show_ui"].is_boolean()) c.showUi = item["show_ui"].get<bool>();
+                if (!c.path.empty()) {
+                    sessionState.activeChain.push_back(std::move(c));
+                }
+            }
+        }
 
         if (j.contains("plugins") && j["plugins"].is_object()) {
             for (auto& [key, val] : j["plugins"].items()) {
@@ -155,6 +173,22 @@ void PresetManager::SaveSessionState() {
         j["pre_oversampling_count"] = sessionState.preOversamplingCount;
         j["pre_headroom_count"] = sessionState.preHeadroomCount;
         j["deleted_presets"] = sessionState.deletedPresets;
+
+        if (sessionState.hasActiveChain) {
+            json chainArr = json::array();
+            for (const auto& c : sessionState.activeChain) {
+                json item;
+                item["path"] = c.path;
+                if (!c.presetPath.empty()) item["preset"] = c.presetPath;
+                if (!c.presetData.empty()) item["preset_data"] = c.presetData;
+                if (!c.windowTitle.empty()) item["window_title"] = c.windowTitle;
+                item["bypass"] = c.bypass;
+                item["autoload"] = c.autoload;
+                item["show_ui"] = c.showUi;
+                chainArr.push_back(std::move(item));
+            }
+            j["active_chain"] = std::move(chainArr);
+        }
 
         json pluginsObj = json::object();
         for (const auto& [key, st] : sessionState.pluginStates) {
@@ -249,13 +283,6 @@ std::expected<RackPreset, std::string> PresetManager::LoadPreset(const std::stri
                 p.autoload = (*tbl)["autoload"].value_or(true);
                 p.bypass = (*tbl)["bypass"].value_or(false);
                 p.showUi = (*tbl)["show_ui"].value_or(false);
-
-                // Check session state overrides
-                auto it = sessionState.pluginStates.find(p.path);
-                if (it != sessionState.pluginStates.end()) {
-                    p.bypass = it->second.bypass;
-                    p.showUi = it->second.showUi;
-                }
 
                 if (!p.path.empty()) {
                     preset.plugins.push_back(p);

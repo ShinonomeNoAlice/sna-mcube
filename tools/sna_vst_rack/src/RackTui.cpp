@@ -249,6 +249,7 @@ void RackTui::MoveSelectedRowUp() {
     std::swap(cachedDisplayRows[selectedRowIndex], cachedDisplayRows[targetRow]);
     selectedRowIndex = targetRow;
     SyncPipelineStagesFromDisplayRows();
+    RackAudioEngine::Instance().SaveActiveChainToSession();
     if (chain) chain->ResetAllMaxPeaks();
     touchwin(stdscr);
     Render();
@@ -269,6 +270,7 @@ void RackTui::MoveSelectedRowDown() {
     std::swap(cachedDisplayRows[selectedRowIndex], cachedDisplayRows[targetRow]);
     selectedRowIndex = targetRow;
     SyncPipelineStagesFromDisplayRows();
+    RackAudioEngine::Instance().SaveActiveChainToSession();
     if (chain) chain->ResetAllMaxPeaks();
     touchwin(stdscr);
     Render();
@@ -332,7 +334,10 @@ void RackTui::ProcessInput(int ch) {
                         if (row.type == RackDisplayRow::Plugin) {
                             if (event.x >= activeStateColStart && event.x <= activeStateColEnd) {
                                 auto* chain = RackAudioEngine::Instance().GetVstChain();
-                                if (chain) chain->ToggleBypass(row.pluginIndex);
+                                if (chain) {
+                                    chain->ToggleBypass(row.pluginIndex);
+                                    RackAudioEngine::Instance().SaveActiveChainToSession();
+                                }
                             } else if (event.bstate & BUTTON1_DOUBLE_CLICKED) {
                                 auto* chain = RackAudioEngine::Instance().GetVstChain();
                                 if (chain) chain->ToggleUi(row.pluginIndex);
@@ -406,6 +411,7 @@ void RackTui::ProcessInput(int ch) {
                     if (selPreset.yellowThresholdDb < -0.01) {
                         yellowThresholdDb = selPreset.yellowThresholdDb;
                     }
+                    RackAudioEngine::Instance().SaveActiveChainToSession();
                     BuildDisplayRows();
                     selectedRowIndex = 1;
                 }
@@ -417,30 +423,13 @@ void RackTui::ProcessInput(int ch) {
                 if (modalSelectedIndex >= 0 && modalSelectedIndex < static_cast<int>(presets.size())) {
                     const auto& selPreset = presets[modalSelectedIndex];
                     auto* chain = RackAudioEngine::Instance().GetVstChain();
-                    std::vector<PluginPresetConfig> cfgs;
-                    for (size_t i = 0; i < chain->GetPluginCount(); ++i) {
-                        auto* p = chain->GetPlugin(i);
-                        if (!p) continue;
-                        PluginPresetConfig c;
-                        c.path = p->GetPath();
-                        c.presetPath = p->GetPresetPath();
-                        std::string rawPreset = p->SavePresetToMemory();
-                        if (!rawPreset.empty()) {
-                            c.presetData = PresetManager::Base64Encode(rawPreset);
-                        } else {
-                            c.presetData = p->GetPresetData();
-                        }
-                        c.windowTitle = p->GetWindowTitle();
-                        c.bypass = p->IsBypassed();
-                        c.autoload = p->IsAutoloadEnabled();
-                        c.showUi = p->GetShowUi();
-                        cfgs.push_back(c);
-                    }
+                    std::vector<PluginPresetConfig> cfgs = chain ? chain->CapturePluginConfigs() : std::vector<PluginPresetConfig>{};
                     int preOs = RackAudioEngine::Instance().GetPreOversamplingCount();
                     int preHr = RackAudioEngine::Instance().GetPreHeadroomCount();
                     std::string curOs = RackAudioEngine::Instance().GetOversamplingMode();
                     double curHr = RackAudioEngine::Instance().GetHeadroomDb();
                     PresetManager::Instance().OverwritePreset(selPreset.filePath, selPreset.name, cfgs, preOs, preHr, curOs, curHr, yellowThresholdDb);
+                    RackAudioEngine::Instance().SaveActiveChainToSession();
                     currentModal = ModalType::None;
                 }
             } else if (ch == 'd' || ch == 'D' || ch == KEY_DC) { // Delete selected preset
@@ -491,36 +480,6 @@ void RackTui::ProcessInput(int ch) {
                         }
                     }
                 }
-            } else if (ch == 'w' || ch == 'W') {
-                auto* chain = RackAudioEngine::Instance().GetVstChain();
-                if (chain) {
-                    std::string presetPath = PresetManager::Instance().GetDefaultPresetPath();
-                    std::vector<PluginPresetConfig> cfgs;
-                    for (size_t i = 0; i < chain->GetPluginCount(); ++i) {
-                        auto* p = chain->GetPlugin(i);
-                        if (!p) continue;
-                        PluginPresetConfig c;
-                        c.path = p->GetPath();
-                        c.presetPath = p->GetPresetPath();
-                        std::string rawPreset = p->SavePresetToMemory();
-                        if (!rawPreset.empty()) {
-                            c.presetData = PresetManager::Base64Encode(rawPreset);
-                        } else {
-                            c.presetData = p->GetPresetData();
-                        }
-                        c.windowTitle = p->GetWindowTitle();
-                        c.bypass = p->IsBypassed();
-                        c.autoload = p->IsAutoloadEnabled();
-                        c.showUi = p->GetShowUi();
-                        cfgs.push_back(c);
-                    }
-                    int preOs = RackAudioEngine::Instance().GetPreOversamplingCount();
-                    int preHr = RackAudioEngine::Instance().GetPreHeadroomCount();
-                    std::string curOs = RackAudioEngine::Instance().GetOversamplingMode();
-                    double curHr = RackAudioEngine::Instance().GetHeadroomDb();
-                    PresetManager::Instance().OverwritePreset(presetPath, "", cfgs, preOs, preHr, curOs, curHr, yellowThresholdDb);
-                }
-                currentModal = ModalType::None;
             }
             return;
         } else if (currentModal == ModalType::EditWindowName) {
@@ -536,6 +495,7 @@ void RackTui::ProcessInput(int ch) {
                 if (p) {
                     p->SetWindowTitle(textInputBuffer);
                 }
+                RackAudioEngine::Instance().SaveActiveChainToSession();
                 currentModal = ModalType::PluginManager;
                 textInputBuffer.clear();
             } else if (ch == KEY_BACKSPACE || ch == 8 || ch == 127) {
@@ -711,31 +671,13 @@ void RackTui::ProcessInput(int ch) {
             if (ch == 10 || ch == 13) {
                 if (!textInputBuffer.empty()) {
                     auto* chain = RackAudioEngine::Instance().GetVstChain();
-                    std::vector<PluginPresetConfig> cfgs;
-                    for (size_t i = 0; i < chain->GetPluginCount(); ++i) {
-                        auto* p = chain->GetPlugin(i);
-                        if (!p) continue;
-                        PluginPresetConfig c;
-                        c.path = p->GetPath();
-                        c.presetPath = p->GetPresetPath();
-                        // Embed the active plugin state directly as base64 blob into TOML
-                        std::string rawPreset = p->SavePresetToMemory();
-                        if (!rawPreset.empty()) {
-                            c.presetData = PresetManager::Base64Encode(rawPreset);
-                        } else {
-                            c.presetData = p->GetPresetData();
-                        }
-                        c.windowTitle = p->GetWindowTitle();
-                        c.bypass = p->IsBypassed();
-                        c.autoload = p->IsAutoloadEnabled();
-                        c.showUi = p->GetShowUi();
-                        cfgs.push_back(c);
-                    }
+                    std::vector<PluginPresetConfig> cfgs = chain ? chain->CapturePluginConfigs() : std::vector<PluginPresetConfig>{};
                     int preOs = RackAudioEngine::Instance().GetPreOversamplingCount();
                     int preHr = RackAudioEngine::Instance().GetPreHeadroomCount();
                     std::string curOs = RackAudioEngine::Instance().GetOversamplingMode();
                     double curHr = RackAudioEngine::Instance().GetHeadroomDb();
                     PresetManager::Instance().SaveCurrentAsPreset(textInputBuffer, cfgs, preOs, preHr, curOs, curHr, yellowThresholdDb);
+                    RackAudioEngine::Instance().SaveActiveChainToSession();
                 }
                 currentModal = ModalType::None;
                 textInputBuffer.clear();
@@ -831,6 +773,7 @@ void RackTui::ProcessInput(int ch) {
                         }
                         chain->AddPlugin(pluginInfo.path, pluginInfo.name, insertIdx);
                         BuildDisplayRows();
+                        RackAudioEngine::Instance().SaveActiveChainToSession();
                     }
                 }
                 currentModal = ModalType::None;
@@ -845,6 +788,7 @@ void RackTui::ProcessInput(int ch) {
                     if (chain) {
                         chain->RemovePlugin(confirmTargetPluginIndex);
                         BuildDisplayRows();
+                        RackAudioEngine::Instance().SaveActiveChainToSession();
                         if (selectedRowIndex >= static_cast<int>(cachedDisplayRows.size()) && selectedRowIndex > 1) {
                             selectedRowIndex--;
                         }
@@ -914,7 +858,10 @@ void RackTui::ProcessInput(int ch) {
         if (selectedRowIndex >= 1 && selectedRowIndex < static_cast<int>(cachedDisplayRows.size())) {
             const auto& row = cachedDisplayRows[selectedRowIndex];
             if (row.type == RackDisplayRow::Plugin) {
-                if (chain) chain->ToggleBypass(row.pluginIndex);
+                if (chain) {
+                    chain->ToggleBypass(row.pluginIndex);
+                    RackAudioEngine::Instance().SaveActiveChainToSession();
+                }
             } else if (row.type == RackDisplayRow::Soxr) {
                 std::string cur = RackAudioEngine::Instance().GetOversamplingMode();
                 if (cur != "No Scaling") {
@@ -1484,7 +1431,6 @@ void RackTui::DrawHotkeyBar(int curY, int width) {
             items.push_back({ "d", "delete", 'd' });
             items.push_back({ "e", "edit window name", 'e' });
         }
-        items.push_back({ "w", "save rack", 'w' });
         items.push_back({ "Esc", "done", 27 });
     } else if (currentModal == ModalType::EditWindowName) {
         items = {
@@ -1656,8 +1602,7 @@ void RackTui::RenderPluginManagerModal(int width, int height) {
 
     std::vector<std::string> options = {
         "[a] Add VST3 Plugin to Chain",
-        canDelete ? ("[d] Delete '" + (selPluginName.length() > 24 ? selPluginName.substr(0, 21) + "..." : selPluginName) + "'") : "[d] Delete Plugin (select a plugin first)",
-        "[w] Save Rack (Bake into Active Preset TOML)"
+        canDelete ? ("[d] Delete '" + (selPluginName.length() > 24 ? selPluginName.substr(0, 21) + "..." : selPluginName) + "'") : "[d] Delete Plugin (select a plugin first)"
     };
 
     for (auto [i, opt] : std::views::enumerate(options)) {

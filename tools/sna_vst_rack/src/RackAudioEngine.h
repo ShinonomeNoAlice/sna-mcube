@@ -87,6 +87,7 @@ public:
     std::span<float> GetDspProcessBufferSpan() { return dspProcessBuffer; }
 
     VstChain* GetVstChain() { return vstChain.get(); }
+    void SaveActiveChainToSession();
 
 private:
     RackAudioEngine();
