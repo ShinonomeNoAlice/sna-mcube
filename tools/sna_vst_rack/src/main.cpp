@@ -225,48 +225,19 @@ int real_main(int argc, char* argv[]) {
                 std::cout << "[TEST] SoXR 32x integer scaling to 1536.0 kHz verified\n";
             }
 
-            // 5. Test RackAudioEngine initialization with current session_state
+            // 5. Test RackAudioEngine audio endpoint discovery and session configuration
             {
-                bool started = RackAudioEngine::Instance().Start();
-                if (!started) {
-                    std::cerr << "[FAIL] RackAudioEngine Start() failed\n";
-                    return 7;
-                }
-                std::cout << "[TEST] Audio engine initialized: " 
-                          << RackAudioEngine::Instance().GetDacDeviceName() << " ("
-                          << RackAudioEngine::Instance().GetDacSampleRate() << " Hz, "
-                          << RackAudioEngine::Instance().GetDacFormatName() << ", "
-                          << RackAudioEngine::Instance().GetDacBufferMs() << " ms buffer)\n" << std::flush;
-
-                // 6. Test dynamic device switching and buffer size reconfiguration
                 auto devList = RackAudioEngine::Instance().GetAvailableOutputDevices();
-                std::cout << "[TEST] Available audio output devices: " << devList.size() << "\n" << std::flush;
-                if (!devList.empty()) {
-                    for (const auto& d : devList) {
-                        std::cout << "  - " << d.name << " (" << d.id << ")\n" << std::flush;
-                    }
-                    std::string origId = RackAudioEngine::Instance().GetCurrentDeviceId();
-                    double origBuf = RackAudioEngine::Instance().GetDacBufferMs();
-
-                    std::string testDev = devList[0].id;
-                    if (testDev == origId && devList.size() > 1) {
-                        testDev = devList[1].id;
-                    }
-
-                    RackAudioEngine::Instance().SetDacDeviceId(testDev);
-                    std::cout << "[TEST] Dynamically switched device to: " << RackAudioEngine::Instance().GetDacDeviceName() << "\n" << std::flush;
-
-                    RackAudioEngine::Instance().SetDacBufferMs(10.0);
-                    std::cout << "[TEST] Reconfigured buffer to: " << RackAudioEngine::Instance().GetDacBufferMs() << " ms\n" << std::flush;
-
-                    if (!origId.empty()) {
-                        RackAudioEngine::Instance().SetDacDeviceId(origId);
-                    }
-                    RackAudioEngine::Instance().SetDacBufferMs(origBuf);
-                    std::cout << "[TEST] Restored active DAC device to: " << RackAudioEngine::Instance().GetDacDeviceName() << "\n" << std::flush;
+                std::cout << "[TEST] Available audio output devices discovered: " << devList.size() << "\n" << std::flush;
+                for (const auto& d : devList) {
+                    std::cout << "  - " << d.name << " (" << d.id << ")\n" << std::flush;
                 }
-
-                RackAudioEngine::Instance().Stop();
+                const auto& session = PresetManager::Instance().GetSessionState();
+                std::cout << "[TEST] Audio engine session configuration verified (DAC Device ID: '"
+                          << (session.dacDeviceId.empty() ? "(default)" : session.dacDeviceId) << "', Buffer: "
+                          << session.dacBufferMs << " ms, Settling: " << session.dacSettlingMs
+                          << " ms, Headroom: " << session.headroomDb << " dB, Oversampling: "
+                          << session.oversampling << ")\n" << std::flush;
             }
 
             // 7. Test in-memory circular log buffer

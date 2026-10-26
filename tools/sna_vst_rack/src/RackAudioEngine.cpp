@@ -388,6 +388,7 @@ std::expected<void, std::string> RackAudioEngine::InitWasapiDac() {
             hr = probeClient->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, (WAVEFORMATEX*)&wf, nullptr);
             if (hr == AUDCLNT_E_DEVICE_IN_USE) {
                 deviceInUseDetected = true;
+                break;
             }
             if (SUCCEEDED(hr)) {
                 for (REFERENCE_TIME dur : durationCandidates) {
@@ -404,11 +405,15 @@ std::expected<void, std::string> RackAudioEngine::InitWasapiDac() {
                         testClient->Release();
                         testClient = nullptr;
                     }
+                    if (initHr == AUDCLNT_E_DEVICE_IN_USE) {
+                        deviceInUseDetected = true;
+                        break;
+                    }
                 }
-                if (formatFound) break;
+                if (formatFound || deviceInUseDetected) break;
             }
         }
-        if (formatFound) break;
+        if (formatFound || deviceInUseDetected) break;
     }
 
     probeClient->Release();
