@@ -90,6 +90,7 @@ public:
     std::string GetPresetData() const { return presetData; }
     void SetPresetData(const std::string& d) { presetData = d; }
     std::string GetWindowTitle() const { return customTitle.empty() ? vstName : customTitle; }
+    void SetWindowTitle(const std::string& title);
     int GetOrderIndex() const { return orderIndex; }
     void SetOrderIndex(int idx) { orderIndex = idx; }
 

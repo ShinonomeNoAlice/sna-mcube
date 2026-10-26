@@ -22,6 +22,7 @@ enum class ModalType {
     None,
     PresetPicker,
     PluginManager,
+    EditWindowName,
     ThemePicker,
     Settings,
     DevicePicker,
@@ -98,6 +99,8 @@ private:
     ModalType currentModal = ModalType::None;
     int modalSelectedIndex = 0;
     std::string textInputBuffer;
+    size_t editingPluginIndex = 0;
+    std::string editingOriginalTitle;
 
     // Log viewer scroll state
     int logScrollOffset = 0;

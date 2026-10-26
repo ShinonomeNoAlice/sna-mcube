@@ -650,6 +650,14 @@ void VstPlugin::ToggleBypass() {
     SetBypassed(!current);
 }
 
+void VstPlugin::SetWindowTitle(const std::string& title) {
+    customTitle = title;
+    if (hwnd && IsWindow(hwnd)) {
+        std::wstring wTitle = utf8ToUtf16(GetWindowTitle());
+        SetWindowTextW(hwnd, wTitle.c_str());
+    }
+}
+
 void VstPlugin::SetShowUi(bool show) {
     showUiDesired = show;
     CheckUiState(show, false);

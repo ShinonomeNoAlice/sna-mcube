@@ -453,12 +453,26 @@ void RackTui::ProcessInput(int ch) {
             }
             return;
         } else if (currentModal == ModalType::PluginManager) {
-            if (ch == 27 || ch == 'e' || ch == 'E') { // ESC or e exits
+            if (ch == 27) { // ESC exits
                 currentModal = ModalType::None;
             } else if (ch == KEY_UP) {
                 if (selectedRowIndex > 1) selectedRowIndex--;
             } else if (ch == KEY_DOWN) {
                 if (selectedRowIndex + 1 < static_cast<int>(cachedDisplayRows.size())) selectedRowIndex++;
+            } else if (ch == 'e' || ch == 'E') {
+                if (selectedRowIndex >= 1 && selectedRowIndex < static_cast<int>(cachedDisplayRows.size())) {
+                    const auto& row = cachedDisplayRows[selectedRowIndex];
+                    if (row.type == RackDisplayRow::Plugin) {
+                        auto* chain = RackAudioEngine::Instance().GetVstChain();
+                        auto* p = chain ? chain->GetPlugin(row.pluginIndex) : nullptr;
+                        if (p) {
+                            currentModal = ModalType::EditWindowName;
+                            editingPluginIndex = row.pluginIndex;
+                            editingOriginalTitle = p->GetWindowTitle();
+                            textInputBuffer = editingOriginalTitle;
+                        }
+                    }
+                }
             } else if (ch == 'a' || ch == 'A') {
                 cachedInstalledPlugins = PresetManager::Instance().ScanInstalledPlugins();
                 currentModal = ModalType::AddPluginPicker;
@@ -507,6 +521,37 @@ void RackTui::ProcessInput(int ch) {
                     PresetManager::Instance().OverwritePreset(presetPath, "", cfgs, preOs, preHr, curOs, curHr, yellowThresholdDb);
                 }
                 currentModal = ModalType::None;
+            }
+            return;
+        } else if (currentModal == ModalType::EditWindowName) {
+            auto* chain = RackAudioEngine::Instance().GetVstChain();
+            auto* p = chain ? chain->GetPlugin(editingPluginIndex) : nullptr;
+            if (ch == 27) { // ESC cancel
+                if (p) {
+                    p->SetWindowTitle(editingOriginalTitle);
+                }
+                currentModal = ModalType::PluginManager;
+                textInputBuffer.clear();
+            } else if (ch == 10 || ch == 13) { // Enter confirm
+                if (p) {
+                    p->SetWindowTitle(textInputBuffer);
+                }
+                currentModal = ModalType::PluginManager;
+                textInputBuffer.clear();
+            } else if (ch == KEY_BACKSPACE || ch == 8 || ch == 127) {
+                if (!textInputBuffer.empty()) {
+                    textInputBuffer.pop_back();
+                    if (p) {
+                        p->SetWindowTitle(textInputBuffer);
+                    }
+                }
+            } else if (ch >= 32 && ch <= 126) {
+                if (textInputBuffer.length() < 64) {
+                    textInputBuffer.push_back(static_cast<char>(ch));
+                    if (p) {
+                        p->SetWindowTitle(textInputBuffer);
+                    }
+                }
             }
             return;
         } else if (currentModal == ModalType::ThemePicker) {
@@ -1115,6 +1160,9 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
     if (currentModal == ModalType::PluginManager) {
         borderRole = ColorRole::BorderActive;
         titleStr = "active rack: [" + presetName + "] (plugin mode)";
+    } else if (currentModal == ModalType::EditWindowName) {
+        borderRole = ColorRole::BorderActive;
+        titleStr = "active rack: [" + presetName + "] (edit window name)";
     } else if (currentModal == ModalType::PresetPicker) {
         borderRole = ColorRole::BorderActive;
         auto presets = PresetManager::Instance().GetAvailablePresets();
@@ -1241,8 +1289,16 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
 
             // 3. Plugin Name
             std::string title = plugin->GetWindowTitle();
+            bool isEditingThis = (currentModal == ModalType::EditWindowName && isSel);
+            if (isEditingThis) {
+                title = textInputBuffer + "_";
+            }
             if (static_cast<int>(title.length()) > nameWidth) {
-                title = title.substr(0, nameWidth - 3) + "...";
+                if (isEditingThis) {
+                    title = "..." + title.substr(title.length() - nameWidth + 3);
+                } else {
+                    title = title.substr(0, nameWidth - 3) + "...";
+                }
             }
             ColorRole nameRole = isSel ? ColorRole::TextHighlight : ColorRole::TextNormal;
             ThemeEngine::Instance().ApplyAttr(stdscr, nameRole);
@@ -1416,12 +1472,24 @@ void RackTui::DrawHotkeyBar(int curY, int width) {
         items.push_back({ "r", "reset peak", 'r' });
         items.push_back({ "^Q", "quit", 17 });
     } else if (currentModal == ModalType::PluginManager) {
+        bool isPlugin = false;
+        if (selectedRowIndex >= 1 && selectedRowIndex < static_cast<int>(cachedDisplayRows.size())) {
+            if (cachedDisplayRows[selectedRowIndex].type == RackDisplayRow::Plugin) {
+                isPlugin = true;
+            }
+        }
+        items.push_back({ "Up/Down", "navigate", KEY_UP });
+        items.push_back({ "a", "add", 'a' });
+        if (isPlugin) {
+            items.push_back({ "d", "delete", 'd' });
+            items.push_back({ "e", "edit window name", 'e' });
+        }
+        items.push_back({ "w", "save rack", 'w' });
+        items.push_back({ "Esc", "done", 27 });
+    } else if (currentModal == ModalType::EditWindowName) {
         items = {
-            { "Up/Down", "navigate", KEY_UP },
-            { "a", "add", 'a' },
-            { "d", "delete", 'd' },
-            { "w", "save rack", 'w' },
-            { "Esc", "done", 27 }
+            { "\u21b5", "confirm", 10 },
+            { "Esc", "cancel", 27 }
         };
     } else if (currentModal == ModalType::Settings) {
         items = {
