@@ -1765,7 +1765,12 @@ void RackTui::RenderSettingsModal(int width, int height) {
     }
 
     ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextDim);
-    mvwprintw(stdscr, startY + modalH - 2, startX + 3, "[Up/Down] Navigate   [Left/Right] Adjust   [Enter/c] Custom   [Esc] Close");
+    std::string hint = "[Up/Down] Nav  [Left/Right] Adjust  [Enter/c] Custom  [Esc] Close";
+    int maxHintLen = (std::max)(0, modalW - 6);
+    if (static_cast<int>(hint.length()) > maxHintLen) {
+        hint.resize(maxHintLen);
+    }
+    mvwaddnstr(stdscr, startY + modalH - 2, startX + 3, hint.c_str(), maxHintLen);
     ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextDim);
 }
 
