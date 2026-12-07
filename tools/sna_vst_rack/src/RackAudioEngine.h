@@ -96,7 +96,7 @@ private:
     bool InitSharedMemory();
     void CloseSharedMemory();
 
-    std::expected<void, std::string> InitWasapiDac();
+    std::expected<void, std::string> InitWasapiDac(bool acquireLock = true);
     void CloseWasapiDac();
 
     void AudioThreadProc(std::stop_token st);

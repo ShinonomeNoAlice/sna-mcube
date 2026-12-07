@@ -236,7 +236,7 @@ static HRESULT InitializeAudioClientWithAlignment(
 }
 
 
-std::expected<void, std::string> RackAudioEngine::InitWasapiDac() {
+std::expected<void, std::string> RackAudioEngine::InitWasapiDac(bool acquireLock) {
     std::lock_guard<std::recursive_mutex> lock(dacMutex);
     CloseWasapiDac();
 
@@ -391,6 +391,13 @@ std::expected<void, std::string> RackAudioEngine::InitWasapiDac() {
                 break;
             }
             if (SUCCEEDED(hr)) {
+                if (!acquireLock) {
+                    chosenRate = rate;
+                    chosenFmt = fmt;
+                    chosenWf = wf;
+                    formatFound = true;
+                    break;
+                }
                 for (REFERENCE_TIME dur : durationCandidates) {
                     IAudioClient* testClient = nullptr;
                     HRESULT initHr = InitializeAudioClientWithAlignment(device, testClient, rate, dur, wf);
@@ -419,7 +426,7 @@ std::expected<void, std::string> RackAudioEngine::InitWasapiDac() {
     probeClient->Release();
     probeClient = nullptr;
 
-    if (!formatFound || !audioClient) {
+    if (!formatFound || (acquireLock && !audioClient)) {
         std::string err;
         if (deviceInUseDetected) {
             err = "DAC device is in use by another application in Exclusive Mode (AUDCLNT_E_DEVICE_IN_USE): " + dacDeviceName;
@@ -435,58 +442,69 @@ std::expected<void, std::string> RackAudioEngine::InitWasapiDac() {
     targetFormat = chosenFmt;
     waveFormat = chosenWf;
 
-    hr = audioClient->GetBufferSize(&outputBufferFrames);
-    if (FAILED(hr)) {
-        return std::unexpected(std::format("audioClient->GetBufferSize failed (HRESULT 0x{:08X})", static_cast<unsigned long>(hr)));
-    }
-
-    // Cache the exact aligned duration so that resume-from-pause can pass it
-    // directly and skip the AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED two-pass retry.
-    cachedBufferDuration = (configuredDacRate > 0)
-        ? static_cast<REFERENCE_TIME>((10000000.0 * outputBufferFrames / configuredDacRate) + 0.5)
-        : static_cast<REFERENCE_TIME>(configuredBufferMs * REFTIMES_PER_MILLISEC);
-
-    cachedDurationCandidates.clear();
-    if (cachedBufferDuration > 0) {
-        cachedDurationCandidates.push_back(cachedBufferDuration);
-    }
-    for (REFERENCE_TIME d : durationCandidates) {
-        if (std::find(cachedDurationCandidates.begin(), cachedDurationCandidates.end(), d) == cachedDurationCandidates.end()) {
-            cachedDurationCandidates.push_back(d);
+    if (acquireLock) {
+        hr = audioClient->GetBufferSize(&outputBufferFrames);
+        if (FAILED(hr)) {
+            return std::unexpected(std::format("audioClient->GetBufferSize failed (HRESULT 0x{:08X})", static_cast<unsigned long>(hr)));
         }
-    }
 
-    hAudioEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    hr = audioClient->SetEventHandle(hAudioEvent);
-    if (FAILED(hr)) {
-        return std::unexpected(std::format("audioClient->SetEventHandle failed (HRESULT 0x{:08X})", static_cast<unsigned long>(hr)));
-    }
+        // Cache the exact aligned duration so that resume-from-pause can pass it
+        // directly and skip the AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED two-pass retry.
+        cachedBufferDuration = (configuredDacRate > 0)
+            ? static_cast<REFERENCE_TIME>((10000000.0 * outputBufferFrames / configuredDacRate) + 0.5)
+            : static_cast<REFERENCE_TIME>(configuredBufferMs * REFTIMES_PER_MILLISEC);
 
-    hr = audioClient->GetService(__uuidof(IAudioRenderClient), out_ptr(renderClient));
-    if (FAILED(hr)) {
-        return std::unexpected(std::format("audioClient->GetService(IAudioRenderClient) failed (HRESULT 0x{:08X})", static_cast<unsigned long>(hr)));
-    }
+        cachedDurationCandidates.clear();
+        if (cachedBufferDuration > 0) {
+            cachedDurationCandidates.push_back(cachedBufferDuration);
+        }
+        for (REFERENCE_TIME d : durationCandidates) {
+            if (std::find(cachedDurationCandidates.begin(), cachedDurationCandidates.end(), d) == cachedDurationCandidates.end()) {
+                cachedDurationCandidates.push_back(d);
+            }
+        }
 
-    // Prefill silence buffer
-    BYTE* pData = nullptr;
-    if (SUCCEEDED(renderClient->GetBuffer(outputBufferFrames, &pData)) && pData) {
-        size_t bytes = outputBufferFrames * waveFormat.Format.nBlockAlign;
-        memset(pData, 0, bytes);
-        renderClient->ReleaseBuffer(outputBufferFrames, 0);
-    }
+        hAudioEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        hr = audioClient->SetEventHandle(hAudioEvent);
+        if (FAILED(hr)) {
+            return std::unexpected(std::format("audioClient->SetEventHandle failed (HRESULT 0x{:08X})", static_cast<unsigned long>(hr)));
+        }
 
-    hr = audioClient->Start();
-    if (FAILED(hr)) {
-        std::string err = std::format("audioClient->Start failed (HRESULT 0x{:08X})", static_cast<unsigned long>(hr));
-        LogError(err);
-        return std::unexpected(err);
-    }
+        hr = audioClient->GetService(__uuidof(IAudioRenderClient), out_ptr(renderClient));
+        if (FAILED(hr)) {
+            return std::unexpected(std::format("audioClient->GetService(IAudioRenderClient) failed (HRESULT 0x{:08X})", static_cast<unsigned long>(hr)));
+        }
 
-    // DAC Settling Time: set frames to be primed with silence asynchronously in audio thread
-    if (configuredSettlingMs > 0) {
-        settlingFramesRemaining.store((configuredSettlingMs * configuredDacRate) / 1000, std::memory_order_release);
+        // Prefill silence buffer
+        BYTE* pData = nullptr;
+        if (SUCCEEDED(renderClient->GetBuffer(outputBufferFrames, &pData)) && pData) {
+            size_t bytes = outputBufferFrames * waveFormat.Format.nBlockAlign;
+            memset(pData, 0, bytes);
+            renderClient->ReleaseBuffer(outputBufferFrames, 0);
+        }
+
+        hr = audioClient->Start();
+        if (FAILED(hr)) {
+            std::string err = std::format("audioClient->Start failed (HRESULT 0x{:08X})", static_cast<unsigned long>(hr));
+            LogError(err);
+            return std::unexpected(err);
+        }
+
+        // DAC Settling Time: set frames to be primed with silence asynchronously in audio thread
+        if (configuredSettlingMs > 0) {
+            settlingFramesRemaining.store((configuredSettlingMs * configuredDacRate) / 1000, std::memory_order_release);
+        } else {
+            settlingFramesRemaining.store(0, std::memory_order_release);
+        }
     } else {
-        settlingFramesRemaining.store(0, std::memory_order_release);
+        cachedBufferDuration = preferredDuration;
+        cachedDurationCandidates = durationCandidates;
+        outputBufferFrames = (configuredDacRate > 0)
+            ? static_cast<UINT32>((static_cast<double>(preferredDuration) * configuredDacRate / 10000000.0) + 0.5)
+            : 0;
+        if (outputBufferFrames == 0 && configuredDacRate > 0) {
+            outputBufferFrames = static_cast<UINT32>((configuredBufferMs * configuredDacRate) / 1000.0);
+        }
     }
 
     if (shmHeader) {
@@ -503,10 +521,12 @@ std::expected<void, std::string> RackAudioEngine::InitWasapiDac() {
         vstChain->SetSampleRateAndBlockSize(configuredDacRate, activeBs);
     }
 
-    LogInfo("InitWasapiDac: Successfully opened DAC '" + dacDeviceName + "' (" + activeDeviceId + ") at " + 
-            std::to_string(configuredDacRate) + " Hz, " + GetDacFormatName() + 
-            ", buffer " + std::to_string(outputBufferFrames) + " frames (" + 
-            std::to_string(configuredBufferMs) + " ms)");
+    LogInfo(std::string("InitWasapiDac: ") + (acquireLock ? "Successfully opened DAC '" : "Probed DAC '") +
+            dacDeviceName + "' (" + activeDeviceId + ") at " +
+            std::to_string(configuredDacRate) + " Hz, " + GetDacFormatName() +
+            ", buffer " + std::to_string(outputBufferFrames) + " frames (" +
+            std::to_string(configuredBufferMs) + " ms)" +
+            (acquireLock ? "" : " [exclusive lock deferred until playback]"));
 
     if (!activeDeviceId.empty() && selectedDeviceId != activeDeviceId) {
         selectedDeviceId = activeDeviceId;
@@ -577,13 +597,14 @@ bool RackAudioEngine::Start() {
     preOversamplingCount = session.preOversamplingCount;
     preHeadroomCount = session.preHeadroomCount;
 
-    if (auto initRes = InitWasapiDac(); !initRes) {
+    bool shouldLock = (GetTransportState() == sna::ipc::TransportPlaying);
+    if (auto initRes = InitWasapiDac(shouldLock); !initRes) {
         if (!selectedDeviceId.empty()) {
             LogWarning(std::format("InitWasapiDac failed on Start() with selected device '{}': {}, falling back to default device", selectedDeviceId, initRes.error()));
             selectedDeviceId.clear();
             PresetManager::Instance().GetSessionState().dacDeviceId.clear();
             PresetManager::Instance().SaveSessionState();
-            if (auto fallbackRes = InitWasapiDac(); !fallbackRes) {
+            if (auto fallbackRes = InitWasapiDac(shouldLock); !fallbackRes) {
                 LogError(std::format("InitWasapiDac failed on Start() even with default device: {}", fallbackRes.error()));
             }
         } else {
@@ -670,13 +691,13 @@ bool RackAudioEngine::RestartDac() {
     CloseWasapiDac();
 
     bool wasPlaying = (GetTransportState() == sna::ipc::TransportPlaying);
-    auto ok = InitWasapiDac();
+    auto ok = InitWasapiDac(wasPlaying);
     if (!ok && !selectedDeviceId.empty()) {
         LogWarning(std::format("InitWasapiDac failed for selected device '{}' ({}), falling back to default device", selectedDeviceId, ok.error()));
         selectedDeviceId.clear();
         PresetManager::Instance().GetSessionState().dacDeviceId.clear();
         PresetManager::Instance().SaveSessionState();
-        ok = InitWasapiDac();
+        ok = InitWasapiDac(wasPlaying);
     }
 
     if (ok) {
@@ -881,9 +902,9 @@ void RackAudioEngine::AudioThreadProc(std::stop_token st) {
         AvSetMmThreadPriority(mmcssHandle, AVRT_PRIORITY_CRITICAL);
     }
 
-    bool wasapiStopped = true;
+    bool wasapiStopped = (audioClient != nullptr);
     bool wasapiPaused = false;
-    bool wasapiLockReleased = false;
+    bool wasapiLockReleased = (audioClient == nullptr);
     lastSeenFlushGen = shmHeader ? shmHeader->flushGeneration.load(std::memory_order_relaxed) : 0;
 
     // Ensure audio client starts in stopped state if it was primed with silence in InitWasapiDac
@@ -901,8 +922,8 @@ void RackAudioEngine::AudioThreadProc(std::stop_token st) {
                 if (!wasapiStopped) {
                     wasapiStopped = true;
                     wasapiPaused = false;
-                    wasapiLockReleased = false;
                     if (audioClient) {
+                        wasapiLockReleased = false;
                         audioClient->Stop();
                         audioClient->Reset();
                         LogInfo("Stopped WASAPI exclusive stream");
@@ -988,8 +1009,8 @@ void RackAudioEngine::AudioThreadProc(std::stop_token st) {
             }
 
             // ts == TransportPlaying:
-            if (wasapiLockReleased) {
-                // Re-acquire WASAPI exclusive mode after release-lock stop
+            if (wasapiLockReleased || !audioClient) {
+                // Acquire WASAPI exclusive mode (initial playback or after release-lock stop)
                 bool resumeOk = false;
                 if (device) {
                     const auto& candidates = !cachedDurationCandidates.empty()
@@ -1017,13 +1038,27 @@ void RackAudioEngine::AudioThreadProc(std::stop_token st) {
                                     SetEvent(hBufferNeeded);
                                 }
                                 resumeOk = true;
-                                LogInfo("Re-acquired WASAPI exclusive lock on Resume");
+                                LogInfo("Acquired WASAPI exclusive lock on playback");
                                 break;
                             }
                         }
                         if (audioClient) { audioClient->Release(); audioClient = nullptr; }
                         if (hAudioEvent) { CloseHandle(hAudioEvent); hAudioEvent = nullptr; }
                         renderClient = nullptr;
+                    }
+                }
+                if (!resumeOk) {
+                    // Fallback to full negotiation if the probed format/duration could not be initialized directly
+                    if (auto fullInit = InitWasapiDac(true); fullInit) {
+                        RenderNextBlock(outputBufferFrames);
+                        if (shmHeader) {
+                            shmHeader->dacLatencyFrames = outputBufferFrames;
+                            shmHeader->dacReady.store(1, std::memory_order_release);
+                        }
+                        if (hBufferNeeded) {
+                            SetEvent(hBufferNeeded);
+                        }
+                        resumeOk = true;
                     }
                 }
                 if (resumeOk) {
