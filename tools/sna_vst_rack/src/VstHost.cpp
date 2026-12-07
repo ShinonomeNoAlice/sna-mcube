@@ -899,7 +899,12 @@ void VstPlugin::CheckUiState(bool desiredShowUi, bool desiredAutoFocus) {
     this->autoFocus = desiredAutoFocus;
 
     bool justCreated = false;
-    if (desiredShowUi && !hwnd && controller) {
+    if (desiredShowUi && !hwnd) {
+        if (!controller) {
+            LogWarning("Cannot open UI for '" + GetWindowTitle() + "': plugin has no IEditController");
+            this->showUi = false;
+            return;
+        }
         isAttachingView = true;
         justCreated = true;
 
@@ -908,6 +913,8 @@ void VstPlugin::CheckUiState(bool desiredShowUi, bool desiredAutoFocus) {
         }
 
         if (!view) {
+            LogWarning("Cannot open UI for '" + GetWindowTitle() + "': createView(kEditor) returned null");
+            this->showUi = false;
             isAttachingView = false;
             return;
         }
@@ -937,6 +944,13 @@ void VstPlugin::CheckUiState(bool desiredShowUi, bool desiredAutoFocus) {
             dwExStyle, wc.lpszClassName, wTitle.c_str(),
             dwStyle, posX, posY, 800, 600,
             nullptr, nullptr, wc.hInstance, this);
+
+        if (!hwnd) {
+            LogError("Cannot open UI for '" + GetWindowTitle() + "': CreateWindowEx failed (" + std::to_string(GetLastError()) + ")");
+            this->showUi = false;
+            isAttachingView = false;
+            return;
+        }
 
         if (view) {
             Steinberg::IPtr<Steinberg::IPlugFrame> plugFrame = Steinberg::owned(new PlugFrameHelper(hwnd, this));
@@ -972,9 +986,12 @@ void VstPlugin::CheckUiState(bool desiredShowUi, bool desiredAutoFocus) {
     }
 
     if (desiredShowUi && hwnd) {
-        if (showUiChanged || autoFocusChanged || justCreated) {
+        if (showUiChanged || autoFocusChanged || justCreated || !IsWindowVisible(hwnd)) {
+            if (IsIconic(hwnd)) {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
             ShowWindow(hwnd, SW_SHOWNA);
-            SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
     } else if (!desiredShowUi && hwnd) {
         ShowWindow(hwnd, SW_HIDE);
