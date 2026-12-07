@@ -184,6 +184,7 @@ public:
     bool RemovePlugin(size_t index);
     std::vector<PluginPresetConfig> CapturePluginConfigs();
     void SyncToSessionState();
+    void Shutdown();
 
     double GetCurrentSampleRate() const { return currentSampleRate; }
     int GetCurrentBlockSize() const { return currentBlockSize; }

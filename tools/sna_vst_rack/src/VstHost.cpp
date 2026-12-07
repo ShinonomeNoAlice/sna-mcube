@@ -492,11 +492,19 @@ bool VstPlugin::Load(bool autoFocus) {
 }
 
 void VstPlugin::Unload() {
+    if (view) {
+        if (viewAttached) {
+            view->setFrame(nullptr);
+            view->removed();
+            viewAttached = false;
+        }
+        view = nullptr;
+    }
     if (hwnd) {
+        KillTimer(hwnd, 1);
         DestroyWindow(hwnd);
         hwnd = nullptr;
     }
-    view = nullptr;
 
     if (component && controller) {
         IPtr<Steinberg::Vst::IConnectionPoint> componentConnection;
@@ -1081,16 +1089,30 @@ VstChain::VstChain() {
 }
 
 VstChain::~VstChain() {
-    hostThreadRunning = false;
-    DWORD tid = hostThreadId.load(std::memory_order_acquire);
-    if (tid != 0) {
-        PostThreadMessage(tid, WM_QUIT, 0, 0);
-    }
-    if (hostThread.joinable()) {
+    Shutdown();
+}
+
+void VstChain::Shutdown() {
+    bool expected = true;
+    if (hostThreadRunning.compare_exchange_strong(expected, false)) {
+        DWORD tid = hostThreadId.load(std::memory_order_acquire);
+        if (tid != 0) {
+            PostThreadMessage(tid, WM_QUIT, 0, 0);
+        }
+        if (hostThread.joinable()) {
+            hostThread.join();
+        }
+    } else if (hostThread.joinable()) {
         hostThread.join();
     }
-    std::lock_guard<std::mutex> lock(chainMutex);
-    plugins.clear();
+    {
+        std::lock_guard<std::mutex> lock(chainMutex);
+        plugins.clear();
+    }
+    {
+        std::lock_guard<std::mutex> mlock(gModuleCacheMutex);
+        gModuleCache.clear();
+    }
 }
 
 void VstChain::LoadPreset(const RackPreset& preset) {
@@ -1533,6 +1555,11 @@ void VstChain::WatchThread() {
         }
         TranslateMessage(&msg);
         DispatchMessage(&msg);
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(chainMutex);
+        plugins.clear();
     }
 
     HWND toDestroy = msgHwnd.exchange(nullptr, std::memory_order_acq_rel);

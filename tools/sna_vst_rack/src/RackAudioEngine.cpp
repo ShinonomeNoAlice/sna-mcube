@@ -672,6 +672,9 @@ void RackAudioEngine::Stop() {
     }
 
     CloseWasapiDac();
+    if (vstChain) {
+        vstChain->Shutdown();
+    }
     CloseSharedMemory();
     CoUninitialize();
 }

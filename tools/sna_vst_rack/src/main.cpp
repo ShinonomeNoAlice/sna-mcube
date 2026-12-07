@@ -315,7 +315,6 @@ int real_main(int argc, char* argv[]) {
     RackTui::Instance().Shutdown();
     RackAudioEngine::Instance().SaveActiveChainToSession();
     RackAudioEngine::Instance().Stop();
-    PresetManager::Instance().SaveSessionState();
 
     CoUninitialize();
     return 0;
