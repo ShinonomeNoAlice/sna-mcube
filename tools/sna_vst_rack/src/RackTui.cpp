@@ -1251,18 +1251,16 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
                 continue;
             }
 
-            // 1. Marker and Index (both separated cleanly)
-            if (isSel) {
-                ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextHighlight);
-                mvwprintw(stdscr, rowY, colMarker, "> ");
-                mvwprintw(stdscr, rowY, colIdx, "%2zu", i + 1);
-                ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextHighlight);
-            } else {
-                ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextDim);
-                mvwprintw(stdscr, rowY, colMarker, "  ");
-                mvwprintw(stdscr, rowY, colIdx, "%2zu", i + 1);
-                ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextDim);
-            }
+            // 1. Marker and Index (Orange index when plugin UI window is open)
+            ColorRole markerRole = isSel ? ColorRole::TextHighlight : ColorRole::TextDim;
+            ThemeEngine::Instance().ApplyAttr(stdscr, markerRole);
+            mvwprintw(stdscr, rowY, colMarker, isSel ? "> " : "  ");
+            ThemeEngine::Instance().RemoveAttr(stdscr, markerRole);
+
+            ColorRole idxRole = plugin->GetShowUi() ? ColorRole::MeterWarm : markerRole;
+            ThemeEngine::Instance().ApplyAttr(stdscr, idxRole);
+            mvwprintw(stdscr, rowY, colIdx, "%2zu", i + 1);
+            ThemeEngine::Instance().RemoveAttr(stdscr, idxRole);
 
             // 2. State: [ON ], [BYP], [OFF]
             bool loaded = plugin->IsLoaded();
