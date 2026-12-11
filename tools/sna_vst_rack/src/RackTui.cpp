@@ -1114,10 +1114,10 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
     std::string titleStr = "active rack: [" + presetName + "]";
 
     if (currentModal == ModalType::PluginManager) {
-        borderRole = ColorRole::BorderActive;
+        borderRole = ColorRole::StatusWarning;
         titleStr = "active rack: [" + presetName + "] (plugin mode)";
     } else if (currentModal == ModalType::EditWindowName) {
-        borderRole = ColorRole::BorderActive;
+        borderRole = ColorRole::StatusWarning;
         titleStr = "active rack: [" + presetName + "] (edit window name)";
     } else if (currentModal == ModalType::PresetPicker) {
         borderRole = ColorRole::BorderActive;
