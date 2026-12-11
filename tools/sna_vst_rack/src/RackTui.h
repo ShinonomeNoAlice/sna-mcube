@@ -54,6 +54,7 @@ public:
     void Initialize();
     void Run();
     void Shutdown();
+    void ShowSavedToast();
     void OnWindowResized();
     static void PdcWinguiResizeCallback();
 
@@ -118,6 +119,7 @@ private:
 
     enum class NumericInputTarget { None, HeadroomGain, YellowThreshold } numericInputTarget = NumericInputTarget::None;
 
+    std::atomic<uint64_t> savedToastUntilMs{0};
     double lastActiveHeadroomDb = -1.0;
     std::string lastActiveOversamplingMode = "Max (Integer Scaling)";
     double yellowThresholdDb = -6.0;

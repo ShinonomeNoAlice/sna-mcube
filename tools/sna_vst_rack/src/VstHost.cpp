@@ -1,4 +1,5 @@
 #include "VstHost.h"
+#include "RackTui.h"
 #include <iostream>
 #include <fstream>
 #include <filesystem>
@@ -1063,6 +1064,7 @@ LRESULT CALLBACK VstPlugin::WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPAR
                     if (plugin->chain) {
                         plugin->chain->SyncToSessionState();
                     }
+                    RackTui::Instance().ShowSavedToast();
                     LogInfo("Ctrl+S: Saved plugin state for '" + plugin->GetWindowTitle() + "' to active session");
                     return 0;
                 }

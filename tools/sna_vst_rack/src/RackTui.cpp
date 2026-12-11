@@ -106,6 +106,10 @@ void RackTui::Shutdown() {
     }
 }
 
+void RackTui::ShowSavedToast() {
+    savedToastUntilMs.store(GetTickCount64() + 5000ULL, std::memory_order_relaxed);
+}
+
 void RackTui::Run() {
     if (!isRunning.load() || !stdscr) return;
     timeBeginPeriod(1);
@@ -430,6 +434,7 @@ void RackTui::ProcessInput(int ch) {
                     double curHr = RackAudioEngine::Instance().GetHeadroomDb();
                     PresetManager::Instance().OverwritePreset(selPreset.filePath, selPreset.name, cfgs, preOs, preHr, curOs, curHr, yellowThresholdDb);
                     RackAudioEngine::Instance().SaveActiveChainToSession();
+                    ShowSavedToast();
                     currentModal = ModalType::None;
                 }
             } else if (ch == 'd' || ch == 'D' || ch == KEY_DC) { // Delete selected preset
@@ -679,6 +684,7 @@ void RackTui::ProcessInput(int ch) {
                     double curHr = RackAudioEngine::Instance().GetHeadroomDb();
                     PresetManager::Instance().SaveCurrentAsPreset(textInputBuffer, cfgs, preOs, preHr, curOs, curHr, yellowThresholdDb);
                     RackAudioEngine::Instance().SaveActiveChainToSession();
+                    ShowSavedToast();
                 }
                 currentModal = ModalType::None;
                 textInputBuffer.clear();
@@ -1178,6 +1184,15 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
             ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::BorderActive);
             mvwaddnstr(stdscr, curY, hlX, presetHighlightSuffix.c_str(), maxHlLen);
             ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::BorderActive);
+        }
+    } else if (currentModal == ModalType::None && GetTickCount64() < savedToastUntilMs.load(std::memory_order_relaxed)) {
+        // "[Preset name]<space><─><─><─><space>Saved<space><─>..."
+        int toastX = 1 + 3 + 1 + static_cast<int>(titleStr.length()) + 1 + 3;
+        int maxToastLen = (1 + panelW - 3) - toastX;
+        if (maxToastLen >= 7) {
+            ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::StatusOk);
+            mvwaddnstr(stdscr, curY, toastX, " Saved ", maxToastLen);
+            ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::StatusOk);
         }
     }
 
