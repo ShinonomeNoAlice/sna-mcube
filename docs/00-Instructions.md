@@ -69,9 +69,6 @@ plugins register shortcuts so we have to do this the long way round.
 
 Ah. That's why there's...
 
-### The TOML manager
+### In-Rack Chain & Preset Management
 
-`tools/vst_toml_manager` has you covered. If you have `uv`, just
-`uv run vst-toml-manager` and it will create a blank TOML for you, as well as
-lets you manage things in a nice TUI. Saves you the hassle of manually typing
-things on TOML. Trust me, you don't want that hell.
+Plugin chains and presets are now managed directly inside `sna_vst_rack` (`[e]` for Plugin Manager, `[p]` for Preset Manager), so the legacy external `tools/vst_toml_manager` Python script is retired.
