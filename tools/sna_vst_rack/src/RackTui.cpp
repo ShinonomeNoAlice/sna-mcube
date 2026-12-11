@@ -464,6 +464,7 @@ void RackTui::ProcessInput(int ch) {
                 }
             } else if (ch == 'a' || ch == 'A') {
                 cachedInstalledPlugins = PresetManager::Instance().ScanInstalledPlugins();
+                textInputBuffer.clear();
                 currentModal = ModalType::AddPluginPicker;
                 modalSelectedIndex = 0;
             } else if (ch == 'd' || ch == 'D' || ch == KEY_DC) {
@@ -754,13 +755,49 @@ void RackTui::ProcessInput(int ch) {
             }
             return;
         } else if (currentModal == ModalType::AddPluginPicker) {
+            auto getFiltered = [&]() {
+                std::vector<const InstalledPluginInfo*> res;
+                if (textInputBuffer.empty()) {
+                    for (const auto& p : cachedInstalledPlugins) res.push_back(&p);
+                    return res;
+                }
+                std::string needle = textInputBuffer;
+                for (char& c : needle) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                for (const auto& p : cachedInstalledPlugins) {
+                    std::string hayName = p.name;
+                    for (char& c : hayName) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                    std::string hayPath = p.path;
+                    for (char& c : hayPath) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                    if (hayName.find(needle) != std::string::npos || hayPath.find(needle) != std::string::npos) {
+                        res.push_back(&p);
+                    }
+                }
+                return res;
+            };
+            auto filtered = getFiltered();
+            int count = static_cast<int>(filtered.size());
+
             if (ch == KEY_UP) {
                 if (modalSelectedIndex > 0) modalSelectedIndex--;
             } else if (ch == KEY_DOWN) {
-                if (modalSelectedIndex + 1 < static_cast<int>(cachedInstalledPlugins.size())) modalSelectedIndex++;
+                if (modalSelectedIndex + 1 < count) modalSelectedIndex++;
+            } else if (ch == KEY_PPAGE) {
+                modalSelectedIndex = (std::max)(0, modalSelectedIndex - 10);
+            } else if (ch == KEY_NPAGE) {
+                if (count > 0) modalSelectedIndex = (std::min)(count - 1, modalSelectedIndex + 10);
+            } else if (ch == KEY_BACKSPACE || ch == 8 || ch == 127) {
+                if (!textInputBuffer.empty()) {
+                    textInputBuffer.pop_back();
+                    modalSelectedIndex = 0;
+                }
+            } else if (ch >= 32 && ch <= 126) {
+                if (textInputBuffer.length() < 48) {
+                    textInputBuffer.push_back(static_cast<char>(ch));
+                    modalSelectedIndex = 0;
+                }
             } else if (ch == 10 || ch == 13) { // Enter to add
-                if (modalSelectedIndex >= 0 && modalSelectedIndex < static_cast<int>(cachedInstalledPlugins.size())) {
-                    const auto& pluginInfo = cachedInstalledPlugins[modalSelectedIndex];
+                if (modalSelectedIndex >= 0 && modalSelectedIndex < count) {
+                    const auto* pluginInfo = filtered[modalSelectedIndex];
                     auto* chain = RackAudioEngine::Instance().GetVstChain();
                     if (chain) {
                         size_t insertIdx = (std::numeric_limits<size_t>::max)();
@@ -770,11 +807,12 @@ void RackTui::ProcessInput(int ch) {
                                 insertIdx = curRow.pluginIndex + 1;
                             }
                         }
-                        chain->AddPlugin(pluginInfo.path, pluginInfo.name, insertIdx);
+                        chain->AddPlugin(pluginInfo->path, pluginInfo->name, insertIdx);
                         BuildDisplayRows();
                         RackAudioEngine::Instance().SaveActiveChainToSession();
                     }
                 }
+                textInputBuffer.clear();
                 currentModal = ModalType::None;
             }
             return;
@@ -2085,11 +2123,65 @@ void RackTui::RenderAddPluginModal(int width, int height) {
 
     FillModalBackground(startY, startX, modalH, modalW);
 
-    DrawBox(stdscr, startY, startX, modalH, modalW, "Add Installed VST3 Plugin ([Enter] select | [Esc] cancel)", ColorRole::BorderActive);
+    DrawBox(stdscr, startY, startX, modalH, modalW, "Add Installed VST3 Plugin", ColorRole::BorderActive);
 
     if (cachedInstalledPlugins.empty()) {
         ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextDim);
         mvwprintw(stdscr, startY + 3, startX + 4, "No VST3 plugins found in Common Files\\VST3");
+        ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextDim);
+        return;
+    }
+
+    std::vector<const InstalledPluginInfo*> filtered;
+    if (textInputBuffer.empty()) {
+        for (const auto& p : cachedInstalledPlugins) filtered.push_back(&p);
+    } else {
+        std::string needle = textInputBuffer;
+        for (char& c : needle) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        for (const auto& p : cachedInstalledPlugins) {
+            std::string hayName = p.name;
+            for (char& c : hayName) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            std::string hayPath = p.path;
+            for (char& c : hayPath) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (hayName.find(needle) != std::string::npos || hayPath.find(needle) != std::string::npos) {
+                filtered.push_back(&p);
+            }
+        }
+    }
+
+    int totalFiltered = static_cast<int>(filtered.size());
+    if (modalSelectedIndex >= totalFiltered) {
+        modalSelectedIndex = (std::max)(0, totalFiltered - 1);
+    }
+
+    // Search bar on startY + 1
+    ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::HotkeyKey);
+    mvwprintw(stdscr, startY + 1, startX + 3, "Filter: ");
+    ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::HotkeyKey);
+    if (textInputBuffer.empty()) {
+        ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextDim);
+        wprintw(stdscr, "(type to search...)");
+        ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextDim);
+    } else {
+        ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextHighlight);
+        wprintw(stdscr, "%s_", textInputBuffer.c_str());
+        ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextHighlight);
+    }
+    std::string countStr = std::format("({}/{})", totalFiltered, cachedInstalledPlugins.size());
+    ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextDim);
+    mvwprintw(stdscr, startY + 1, startX + modalW - static_cast<int>(countStr.length()) - 3, "%s", countStr.c_str());
+    ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextDim);
+
+    // Subtle divider on startY + 2
+    ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::Border);
+    for (int x = startX + 2; x < startX + modalW - 2; ++x) {
+        mvwaddwstr(stdscr, startY + 2, x, L"\u2500");
+    }
+    ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::Border);
+
+    if (filtered.empty()) {
+        ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextDim);
+        mvwprintw(stdscr, startY + 4, startX + 4, "No plugins match '%s'", textInputBuffer.c_str());
         ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextDim);
         return;
     }
@@ -2100,13 +2192,13 @@ void RackTui::RenderAddPluginModal(int width, int height) {
         scrollOffset = modalSelectedIndex - visibleRows + 1;
     }
 
-    for (int i = 0; i < visibleRows && (i + scrollOffset < static_cast<int>(cachedInstalledPlugins.size())); ++i) {
+    for (int i = 0; i < visibleRows && (i + scrollOffset < totalFiltered); ++i) {
         int idx = i + scrollOffset;
-        int rY = startY + 2 + i;
+        int rY = startY + 3 + i;
         bool isSel = (idx == modalSelectedIndex);
         activeModalRowRegions.push_back({ rY, idx });
 
-        std::string name = cachedInstalledPlugins[idx].name;
+        std::string name = filtered[idx]->name;
         if (static_cast<int>(name.length()) > modalW - 10) {
             name = name.substr(0, modalW - 13) + "...";
         }
