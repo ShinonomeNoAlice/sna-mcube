@@ -733,23 +733,22 @@ void RackTui::ProcessInput(int ch) {
             }
             return;
         } else if (currentModal == ModalType::LogViewer) {
-            auto logs = GetRecentLogs();
-            int maxScroll = (static_cast<int>(logs.size()) > 10) ? static_cast<int>(logs.size()) - 10 : 0;
             if (ch == KEY_UP) {
-                if (logScrollOffset < maxScroll) logScrollOffset++;
+                if (logScrollOffset < logMaxScroll) logScrollOffset++;
             } else if (ch == KEY_DOWN) {
                 if (logScrollOffset > 0) logScrollOffset--;
             } else if (ch == KEY_PPAGE) { // Page up
-                logScrollOffset = (std::min)(maxScroll, logScrollOffset + 10);
+                logScrollOffset = (std::min)(logMaxScroll, logScrollOffset + 10);
             } else if (ch == KEY_NPAGE) { // Page down
                 logScrollOffset = (std::max)(0, logScrollOffset - 10);
             } else if (ch == KEY_HOME) {
-                logScrollOffset = maxScroll;
+                logScrollOffset = logMaxScroll;
             } else if (ch == KEY_END) {
                 logScrollOffset = 0;
             } else if (ch == 'c' || ch == 'C') {
                 ClearLogs();
                 logScrollOffset = 0;
+                logMaxScroll = 0;
             } else if (ch == 27 || ch == '`' || ch == '~' || ch == 10 || ch == 13) {
                 currentModal = ModalType::None;
             }
@@ -961,6 +960,16 @@ void RackTui::DrawBox(WINDOW* win, int startY, int startX, int h, int w, const s
     }
 
     ThemeEngine::Instance().RemoveAttr(win, borderRole);
+}
+
+void RackTui::FillModalBackground(int startY, int startX, int h, int w) {
+    ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextNormal);
+    for (int y = startY; y < startY + h; ++y) {
+        for (int x = startX; x < startX + w; ++x) {
+            mvwaddch(stdscr, y, x, ' ');
+        }
+    }
+    ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextNormal);
 }
 
 void RackTui::DrawMeter(WINDOW* win, int y, int x, int nominalWidth, int ispWidth, float peakDb, float rmsDb, float ispDb, float peakHoldDb, bool isSelected) {
@@ -1539,11 +1548,7 @@ void RackTui::RenderPresetModal(int width, int height) {
     modalBoxW = modalW;
     modalBoxH = modalH;
 
-    for (int y = startY + 1; y < startY + modalH - 1; ++y) {
-        for (int x = startX + 1; x < startX + modalW - 1; ++x) {
-            mvwaddch(stdscr, y, x, ' ');
-        }
-    }
+    FillModalBackground(startY, startX, modalH, modalW);
 
     DrawBox(stdscr, startY, startX, modalH, modalW, " Presets ", ColorRole::BorderActive);
 
@@ -1578,11 +1583,7 @@ void RackTui::RenderPluginManagerModal(int width, int height) {
     modalBoxW = modalW;
     modalBoxH = modalH;
 
-    for (int y = startY + 1; y < startY + modalH - 1; ++y) {
-        for (int x = startX + 1; x < startX + modalW - 1; ++x) {
-            mvwaddch(stdscr, y, x, ' ');
-        }
-    }
+    FillModalBackground(startY, startX, modalH, modalW);
 
     DrawBox(stdscr, startY, startX, modalH, modalW, " Plugin Manager ", ColorRole::BorderActive);
 
@@ -1638,11 +1639,7 @@ void RackTui::RenderThemeModal(int width, int height) {
     modalBoxW = modalW;
     modalBoxH = modalH;
 
-    for (int y = startY + 1; y < startY + modalH - 1; ++y) {
-        for (int x = startX + 1; x < startX + modalW - 1; ++x) {
-            mvwaddch(stdscr, y, x, ' ');
-        }
-    }
+    FillModalBackground(startY, startX, modalH, modalW);
 
     DrawBox(stdscr, startY, startX, modalH, modalW, "select theme", ColorRole::BorderActive);
 
@@ -1677,11 +1674,7 @@ void RackTui::RenderSettingsModal(int width, int height) {
     modalBoxW = modalW;
     modalBoxH = modalH;
 
-    for (int y = startY + 1; y < startY + modalH - 1; ++y) {
-        for (int x = startX + 1; x < startX + modalW - 1; ++x) {
-            mvwaddch(stdscr, y, x, ' ');
-        }
-    }
+    FillModalBackground(startY, startX, modalH, modalW);
 
     DrawBox(stdscr, startY, startX, modalH, modalW, "Settings", ColorRole::BorderActive);
 
@@ -1789,11 +1782,7 @@ void RackTui::RenderDevicePickerModal(int width, int height) {
     modalBoxW = modalW;
     modalBoxH = modalH;
 
-    for (int y = startY + 1; y < startY + modalH - 1; ++y) {
-        for (int x = startX + 1; x < startX + modalW - 1; ++x) {
-            mvwaddch(stdscr, y, x, ' ');
-        }
-    }
+    FillModalBackground(startY, startX, modalH, modalW);
 
     DrawBox(stdscr, startY, startX, modalH, modalW, "Select Output Device (WASAPI Exclusive)", ColorRole::BorderActive);
 
@@ -1839,11 +1828,7 @@ void RackTui::RenderSavePresetModal(int width, int height) {
     modalBoxW = modalW;
     modalBoxH = modalH;
 
-    for (int y = startY + 1; y < startY + modalH - 1; ++y) {
-        for (int x = startX + 1; x < startX + modalW - 1; ++x) {
-            mvwaddch(stdscr, y, x, ' ');
-        }
-    }
+    FillModalBackground(startY, startX, modalH, modalW);
 
     DrawBox(stdscr, startY, startX, modalH, modalW, "Save As New Preset", ColorRole::BorderActive);
     mvwprintw(stdscr, startY + 2, startX + 3, "Preset Name: %s_", textInputBuffer.c_str());
@@ -1866,11 +1851,7 @@ void RackTui::RenderSoxrModal(int width, int height) {
     modalBoxW = modalW;
     modalBoxH = modalH;
 
-    for (int y = startY + 1; y < startY + modalH - 1; ++y) {
-        for (int x = startX + 1; x < startX + modalW - 1; ++x) {
-            mvwaddch(stdscr, y, x, ' ');
-        }
-    }
+    FillModalBackground(startY, startX, modalH, modalW);
 
     DrawBox(stdscr, startY, startX, modalH, modalW, "soxr Oversampling Mode", ColorRole::BorderActive);
 
@@ -1913,11 +1894,7 @@ void RackTui::RenderHeadroomModal(int width, int height) {
     modalBoxW = modalW;
     modalBoxH = modalH;
 
-    for (int y = startY + 1; y < startY + modalH - 1; ++y) {
-        for (int x = startX + 1; x < startX + modalW - 1; ++x) {
-            mvwaddch(stdscr, y, x, ' ');
-        }
-    }
+    FillModalBackground(startY, startX, modalH, modalW);
 
     DrawBox(stdscr, startY, startX, modalH, modalW, "Headroom Gain", ColorRole::BorderActive);
 
@@ -1992,28 +1969,25 @@ void RackTui::RenderLogViewerModal(int width, int height) {
     modalBoxW = modalW;
     modalBoxH = modalH;
 
-    for (int y = startY + 1; y < startY + modalH - 1; ++y) {
-        for (int x = startX + 1; x < startX + modalW - 1; ++x) {
-            mvwaddch(stdscr, y, x, ' ');
-        }
-    }
+    FillModalBackground(startY, startX, modalH, modalW);
 
     DrawBox(stdscr, startY, startX, modalH, modalW, " Console / Logs ", ColorRole::BorderActive);
 
     auto logs = GetRecentLogs();
-    int visibleRows = modalH - 3;
+    int visibleRows = modalH - 2;
     if (visibleRows <= 0) return;
 
-    int totalLogs = static_cast<int>(logs.size());
-    int maxScroll = (totalLogs > visibleRows) ? (totalLogs - visibleRows) : 0;
-    if (logScrollOffset > maxScroll) logScrollOffset = maxScroll;
+    struct WrappedLogLine {
+        bool isFirstLine = true;
+        std::string timestamp;
+        std::string level;
+        ColorRole levelRole = ColorRole::TextNormal;
+        int prefixWidth = 18;
+        std::string text;
+    };
 
-    int startIndex = totalLogs - visibleRows - logScrollOffset;
-    if (startIndex < 0) startIndex = 0;
-
-    int rY = startY + 1;
-    for (int i = startIndex; i < totalLogs && (rY < startY + modalH - 2); ++i, ++rY) {
-        const auto& entry = logs[i];
+    std::vector<WrappedLogLine> wrappedLines;
+    for (const auto& entry : logs) {
         ColorRole role = ColorRole::TextNormal;
         if (entry.level.find("ERR") != std::string::npos) {
             role = ColorRole::MeterClipISP;
@@ -2023,21 +1997,75 @@ void RackTui::RenderLogViewerModal(int width, int height) {
             role = ColorRole::TextDim;
         }
 
-        ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextDim);
-        mvwprintw(stdscr, rY, startX + 2, "[%s] ", entry.timestamp.c_str());
-        ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextDim);
+        int prefixWidth = static_cast<int>(entry.timestamp.length()) + 3 + static_cast<int>(entry.level.length()) + 1;
+        int msgWidth = (std::max)(12, modalW - 4 - prefixWidth);
 
-        ThemeEngine::Instance().ApplyAttr(stdscr, role);
-        wprintw(stdscr, "%s ", entry.level.c_str());
-        ThemeEngine::Instance().RemoveAttr(stdscr, role);
+        bool firstLine = true;
+        size_t paraStart = 0;
+        while (paraStart <= entry.message.size()) {
+            size_t nlPos = entry.message.find('\n', paraStart);
+            std::string para = (nlPos == std::string::npos)
+                ? entry.message.substr(paraStart)
+                : entry.message.substr(paraStart, nlPos - paraStart);
+            if (!para.empty() && para.back() == '\r') para.pop_back();
+
+            if (para.empty()) {
+                wrappedLines.push_back({ firstLine, entry.timestamp, entry.level, role, prefixWidth, "" });
+                firstLine = false;
+            } else {
+                size_t pos = 0;
+                while (pos < para.size()) {
+                    size_t remaining = para.size() - pos;
+                    size_t take = remaining;
+                    if (remaining > static_cast<size_t>(msgWidth)) {
+                        size_t spacePos = para.rfind(' ', pos + static_cast<size_t>(msgWidth));
+                        if (spacePos != std::string::npos && spacePos > pos) {
+                            take = spacePos - pos;
+                        } else {
+                            take = static_cast<size_t>(msgWidth);
+                        }
+                    }
+                    std::string chunk = para.substr(pos, take);
+                    wrappedLines.push_back({ firstLine, entry.timestamp, entry.level, role, prefixWidth, std::move(chunk) });
+                    firstLine = false;
+                    pos += take;
+                    while (pos < para.size() && para[pos] == ' ') {
+                        pos++;
+                    }
+                }
+            }
+
+            if (nlPos == std::string::npos) break;
+            paraStart = nlPos + 1;
+        }
+    }
+
+    int totalLines = static_cast<int>(wrappedLines.size());
+    logMaxScroll = (totalLines > visibleRows) ? (totalLines - visibleRows) : 0;
+    if (logScrollOffset > logMaxScroll) logScrollOffset = logMaxScroll;
+
+    int startIndex = totalLines - visibleRows - logScrollOffset;
+    if (startIndex < 0) startIndex = 0;
+
+    int rY = startY + 1;
+    for (int i = startIndex; i < totalLines && (rY < startY + modalH - 1); ++i, ++rY) {
+        const auto& line = wrappedLines[i];
+        if (line.isFirstLine) {
+            ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextDim);
+            mvwprintw(stdscr, rY, startX + 2, "[%s] ", line.timestamp.c_str());
+            ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextDim);
+
+            ThemeEngine::Instance().ApplyAttr(stdscr, line.levelRole);
+            wprintw(stdscr, "%s ", line.level.c_str());
+            ThemeEngine::Instance().RemoveAttr(stdscr, line.levelRole);
+        } else {
+            ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextNormal);
+            mvwprintw(stdscr, rY, startX + 2, "%*s", line.prefixWidth, "");
+            ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextNormal);
+        }
 
         ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::TextNormal);
-        int availableSpace = modalW - 22;
-        std::string msg = entry.message;
-        if (static_cast<int>(msg.length()) > availableSpace) {
-            msg = msg.substr(0, (std::max)(0, availableSpace - 3)) + "...";
-        }
-        wprintw(stdscr, "%s", msg.c_str());
+        mvwaddnstr(stdscr, rY, startX + 2 + line.prefixWidth, line.text.c_str(), (std::max)(0, modalW - 4 - line.prefixWidth));
         ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::TextNormal);
     }
 }
@@ -2055,11 +2083,7 @@ void RackTui::RenderAddPluginModal(int width, int height) {
     modalBoxW = modalW;
     modalBoxH = modalH;
 
-    for (int y = startY + 1; y < startY + modalH - 1; ++y) {
-        for (int x = startX + 1; x < startX + modalW - 1; ++x) {
-            mvwaddch(stdscr, y, x, ' ');
-        }
-    }
+    FillModalBackground(startY, startX, modalH, modalW);
 
     DrawBox(stdscr, startY, startX, modalH, modalW, "Add Installed VST3 Plugin ([Enter] select | [Esc] cancel)", ColorRole::BorderActive);
 
@@ -2112,11 +2136,7 @@ void RackTui::RenderConfirmDeleteModal(int width, int height) {
     modalBoxW = modalW;
     modalBoxH = modalH;
 
-    for (int y = startY + 1; y < startY + modalH - 1; ++y) {
-        for (int x = startX + 1; x < startX + modalW - 1; ++x) {
-            mvwaddch(stdscr, y, x, ' ');
-        }
-    }
+    FillModalBackground(startY, startX, modalH, modalW);
 
     std::string title = (confirmAction == ConfirmAction::DeletePreset) ? "Delete Preset?" : "Remove Plugin?";
     DrawBox(stdscr, startY, startX, modalH, modalW, title, ColorRole::BorderActive);
@@ -2153,11 +2173,7 @@ void RackTui::RenderNumericInputModal(int width, int height) {
     modalBoxW = modalW;
     modalBoxH = modalH;
 
-    for (int y = startY + 1; y < startY + modalH - 1; ++y) {
-        for (int x = startX + 1; x < startX + modalW - 1; ++x) {
-            mvwaddch(stdscr, y, x, ' ');
-        }
-    }
+    FillModalBackground(startY, startX, modalH, modalW);
 
     std::string title = (numericInputTarget == NumericInputTarget::HeadroomGain) ? "Set Headroom Gain" : "Set Yellow Meter Threshold";
     DrawBox(stdscr, startY, startX, modalH, modalW, title, ColorRole::BorderActive);
@@ -2194,6 +2210,7 @@ void RackTui::Render() {
     DrawStatusLine(h - 2, w);
     DrawHotkeyBar(h - 1, w);
 
+    ThemeEngine::Instance().SetModalContext(true);
     if (currentModal == ModalType::ThemePicker) {
         RenderThemeModal(w, h);
     } else if (currentModal == ModalType::Settings) {
@@ -2215,6 +2232,7 @@ void RackTui::Render() {
     } else if (currentModal == ModalType::NumericInputPrompt) {
         RenderNumericInputModal(w, h);
     }
+    ThemeEngine::Instance().SetModalContext(false);
 
     wnoutrefresh(stdscr);
     doupdate();

@@ -87,6 +87,7 @@ private:
     void RenderNumericInputModal(int width, int height);
 
     void DrawBox(WINDOW* win, int startY, int startX, int h, int w, const std::string& title, ColorRole borderRole);
+    void FillModalBackground(int startY, int startX, int h, int w);
 
     void BuildDisplayRows();
     void SyncPipelineStagesFromDisplayRows();
@@ -104,6 +105,7 @@ private:
 
     // Log viewer scroll state
     int logScrollOffset = 0;
+    int logMaxScroll = 0;
 
     // Add plugin picker data cache
     std::vector<InstalledPluginInfo> cachedInstalledPlugins;

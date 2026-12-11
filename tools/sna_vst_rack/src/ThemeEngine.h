@@ -31,7 +31,8 @@ enum class ColorRole : int {
     MeterPeakHold = 14,
     HotkeyKey = 15,
     HotkeyDesc = 16,
-    Count = 17
+    PopupBackground = 17,
+    Count = 18
 };
 
 struct ColorDef {
@@ -60,6 +61,7 @@ public:
     chtype GetAttr(ColorRole role) const;
     void ApplyAttr(WINDOW* win, ColorRole role);
     void RemoveAttr(WINDOW* win, ColorRole role);
+    void SetModalContext(bool active) { modalContext = active; }
 
 private:
     ThemeEngine();
@@ -69,8 +71,10 @@ private:
     void ScanThemesDirectory();
     void SetupCursesPalette();
 
-    std::string currentThemeName = "Dark Modern";
+    std::string currentThemeName = "Catppuccin Mocha";
     std::flat_map<std::string, ThemeDefinition> availableThemes;
     short pairMap[static_cast<int>(ColorRole::Count)] = {0};
+    short popupPairMap[static_cast<int>(ColorRole::Count)] = {0};
+    bool modalContext = false;
     bool canChangeColors = false;
 };

@@ -38,36 +38,14 @@ ThemeEngine::ThemeEngine() {
 void ThemeEngine::RegisterBuiltinThemes() {
     using enum ColorRole;
 
-    // 0. Dark Modern (default, matching polished ASCII mock)
-    ThemeDefinition darkModern;
-    darkModern.name = "Dark Modern";
-    darkModern.author = "sna-vst-rack";
-    darkModern.colors[ColorRole::Background] = HexToColorDef("#151a21", COLOR_BLACK);
-    darkModern.colors[ColorRole::Border] = HexToColorDef("#3e4756", COLOR_WHITE);
-    darkModern.colors[ColorRole::BorderActive] = HexToColorDef("#56b6c2", COLOR_CYAN);
-    darkModern.colors[ColorRole::TextNormal] = HexToColorDef("#c8d0e0", COLOR_WHITE);
-    darkModern.colors[ColorRole::TextDim] = HexToColorDef("#5c6779", COLOR_BLACK + 8);
-    darkModern.colors[ColorRole::TextHighlight] = HexToColorDef("#ffffff", COLOR_WHITE);
-    darkModern.colors[ColorRole::SelectionBar] = HexToColorDef("#98c379", COLOR_GREEN);
-    darkModern.colors[ColorRole::SelectionText] = HexToColorDef("#ffffff", COLOR_WHITE);
-    darkModern.colors[ColorRole::StatusOk] = HexToColorDef("#98c379", COLOR_GREEN);
-    darkModern.colors[ColorRole::StatusWarning] = HexToColorDef("#e5c07b", COLOR_YELLOW);
-    darkModern.colors[ColorRole::StatusBypass] = HexToColorDef("#5c6779", COLOR_BLACK + 8);
-    darkModern.colors[ColorRole::MeterNominal] = HexToColorDef("#98c379", COLOR_GREEN);
-    darkModern.colors[ColorRole::MeterWarm] = HexToColorDef("#e5c07b", COLOR_YELLOW);
-    darkModern.colors[ColorRole::MeterClipISP] = HexToColorDef("#e06c75", COLOR_RED);
-    darkModern.colors[ColorRole::MeterPeakHold] = HexToColorDef("#ffffff", COLOR_WHITE);
-    darkModern.colors[ColorRole::HotkeyKey] = HexToColorDef("#56b6c2", COLOR_CYAN);
-    darkModern.colors[ColorRole::HotkeyDesc] = HexToColorDef("#abb2bf", COLOR_WHITE);
-    availableThemes[darkModern.name] = darkModern;
-
-    // 1. Catppuccin Mocha
+    // Stop-gap single built-in theme: Catppuccin Mocha (Mantle background, Base popups, Red active frame)
     ThemeDefinition mocha;
     mocha.name = "Catppuccin Mocha";
     mocha.author = "Catppuccin";
-    mocha.colors[ColorRole::Background] = HexToColorDef("#1e1e2e", COLOR_BLACK);
+    mocha.colors[ColorRole::Background] = HexToColorDef("#181825", COLOR_BLACK);      // Mantle
+    mocha.colors[ColorRole::PopupBackground] = HexToColorDef("#1e1e2e", COLOR_BLACK); // Base
     mocha.colors[ColorRole::Border] = HexToColorDef("#585b70", COLOR_BLACK + 8);
-    mocha.colors[ColorRole::BorderActive] = HexToColorDef("#89b4fa", COLOR_BLUE);
+    mocha.colors[ColorRole::BorderActive] = HexToColorDef("#f38ba8", COLOR_RED);      // Red
     mocha.colors[ColorRole::TextNormal] = HexToColorDef("#cdd6f4", COLOR_WHITE);
     mocha.colors[ColorRole::TextDim] = HexToColorDef("#6c7086", COLOR_BLACK + 8);
     mocha.colors[ColorRole::TextHighlight] = HexToColorDef("#f5e0dc", COLOR_WHITE);
@@ -83,52 +61,6 @@ void ThemeEngine::RegisterBuiltinThemes() {
     mocha.colors[ColorRole::HotkeyKey] = HexToColorDef("#89dceb", COLOR_CYAN);
     mocha.colors[ColorRole::HotkeyDesc] = HexToColorDef("#a6adc8", COLOR_WHITE);
     availableThemes[mocha.name] = mocha;
-
-    // 2. Musikcube Default
-    ThemeDefinition def;
-    def.name = "Musikcube Default";
-    def.author = "musikcube";
-    def.colors[ColorRole::Background] = HexToColorDef("#000000", COLOR_BLACK);
-    def.colors[ColorRole::Border] = HexToColorDef("#767676", COLOR_WHITE);
-    def.colors[ColorRole::BorderActive] = HexToColorDef("#00ffff", COLOR_CYAN);
-    def.colors[ColorRole::TextNormal] = HexToColorDef("#cccccc", COLOR_WHITE);
-    def.colors[ColorRole::TextDim] = HexToColorDef("#767676", COLOR_BLACK + 8);
-    def.colors[ColorRole::TextHighlight] = HexToColorDef("#ffffff", COLOR_WHITE);
-    def.colors[ColorRole::SelectionBar] = HexToColorDef("#73d216", COLOR_GREEN);
-    def.colors[ColorRole::SelectionText] = HexToColorDef("#000000", COLOR_BLACK);
-    def.colors[ColorRole::StatusOk] = HexToColorDef("#73d216", COLOR_GREEN);
-    def.colors[ColorRole::StatusWarning] = HexToColorDef("#edd400", COLOR_YELLOW);
-    def.colors[ColorRole::StatusBypass] = HexToColorDef("#767676", COLOR_BLACK + 8);
-    def.colors[ColorRole::MeterNominal] = HexToColorDef("#4e9a06", COLOR_GREEN);
-    def.colors[ColorRole::MeterWarm] = HexToColorDef("#f57900", COLOR_YELLOW);
-    def.colors[ColorRole::MeterClipISP] = HexToColorDef("#cc0000", COLOR_RED);
-    def.colors[ColorRole::MeterPeakHold] = HexToColorDef("#ffffff", COLOR_WHITE);
-    def.colors[ColorRole::HotkeyKey] = HexToColorDef("#34e2e2", COLOR_CYAN);
-    def.colors[ColorRole::HotkeyDesc] = HexToColorDef("#888a85", COLOR_WHITE);
-    availableThemes[def.name] = def;
-
-    // 3. Nord
-    ThemeDefinition nord;
-    nord.name = "Nord";
-    nord.author = "Arctic Ice Studio";
-    nord.colors[ColorRole::Background] = HexToColorDef("#2e3440", COLOR_BLACK);
-    nord.colors[ColorRole::Border] = HexToColorDef("#4c566a", COLOR_BLACK + 8);
-    nord.colors[ColorRole::BorderActive] = HexToColorDef("#88c0d0", COLOR_CYAN);
-    nord.colors[ColorRole::TextNormal] = HexToColorDef("#d8dee9", COLOR_WHITE);
-    nord.colors[ColorRole::TextDim] = HexToColorDef("#4c566a", COLOR_BLACK + 8);
-    nord.colors[ColorRole::TextHighlight] = HexToColorDef("#eceff4", COLOR_WHITE);
-    nord.colors[ColorRole::SelectionBar] = HexToColorDef("#a3be8c", COLOR_GREEN);
-    nord.colors[ColorRole::SelectionText] = HexToColorDef("#2e3440", COLOR_BLACK);
-    nord.colors[ColorRole::StatusOk] = HexToColorDef("#a3be8c", COLOR_GREEN);
-    nord.colors[ColorRole::StatusWarning] = HexToColorDef("#ebcb8b", COLOR_YELLOW);
-    nord.colors[ColorRole::StatusBypass] = HexToColorDef("#4c566a", COLOR_BLACK + 8);
-    nord.colors[ColorRole::MeterNominal] = HexToColorDef("#a3be8c", COLOR_GREEN);
-    nord.colors[ColorRole::MeterWarm] = HexToColorDef("#ebcb8b", COLOR_YELLOW);
-    nord.colors[ColorRole::MeterClipISP] = HexToColorDef("#bf616a", COLOR_RED);
-    nord.colors[ColorRole::MeterPeakHold] = HexToColorDef("#eceff4", COLOR_WHITE);
-    nord.colors[ColorRole::HotkeyKey] = HexToColorDef("#81a1c1", COLOR_CYAN);
-    nord.colors[ColorRole::HotkeyDesc] = HexToColorDef("#e5e9f0", COLOR_WHITE);
-    availableThemes[nord.name] = nord;
 }
 
 static fs::path GetExecutableDir() {
@@ -193,7 +125,7 @@ void ThemeEngine::ScanThemesDirectory() {
 }
 
 void ThemeEngine::Initialize() {
-    ScanThemesDirectory();
+    // Stop-gap: keep only built-in Catppuccin Mocha until flexible ThemeEngine lands
     if (stdscr != nullptr) {
         start_color();
         this->canChangeColors = (can_change_color() == TRUE);
@@ -213,19 +145,24 @@ void ThemeEngine::SetupCursesPalette() {
     const ThemeDefinition& theme = it->second;
 
     // Palette layout:
-    // Color 16: Background color
-    // Color 17 + r: Role foreground colors
-    // Color 17 + Count: Selection text color
+    // Color 16: Main Background color (Mantle)
+    // Color 17: Popup/Modal Background color (Base)
+    // Color 18+: Role foreground colors
     short bgId = COLOR_BLACK;
     auto bgIt = theme.colors.find(Background);
-    if (bgIt != theme.colors.end()) {
-        if (this->canChangeColors) {
-            bgId = 16;
-            init_color(bgId, bgIt->second.r, bgIt->second.g, bgIt->second.b);
-        }
+    if (bgIt != theme.colors.end() && this->canChangeColors) {
+        bgId = 16;
+        init_color(bgId, bgIt->second.r, bgIt->second.g, bgIt->second.b);
     }
 
-    short colorOffset = 17;
+    short popupBgId = bgId;
+    auto popupBgIt = theme.colors.find(PopupBackground);
+    if (popupBgIt != theme.colors.end() && this->canChangeColors) {
+        popupBgId = 17;
+        init_color(popupBgId, popupBgIt->second.r, popupBgIt->second.g, popupBgIt->second.b);
+    }
+
+    short colorOffset = 18;
     short pairIndex = 1;
 
     for (int r = 0; r < std::to_underlying(Count); ++r) {
@@ -239,7 +176,8 @@ void ThemeEngine::SetupCursesPalette() {
             init_color(fgId, colIt->second.r, colIt->second.g, colIt->second.b);
         }
 
-        short p = pairIndex++;
+        short mainPair = pairIndex++;
+        short modalPair = pairIndex++;
         if (role == SelectionBar) {
             // For SelectionBar, invert: text is foreground, bar color is background
             auto selTextIt = theme.colors.find(SelectionText);
@@ -248,12 +186,15 @@ void ThemeEngine::SetupCursesPalette() {
                 selTextId = colorOffset++;
                 init_color(selTextId, selTextIt->second.r, selTextIt->second.g, selTextIt->second.b);
             }
-            init_pair(p, selTextId, fgId /* selection bar color as background */);
+            init_pair(mainPair, selTextId, fgId /* selection bar color as background */);
+            init_pair(modalPair, selTextId, fgId);
         } else {
             // Explicit non-negative background ID ensures PDCurses Wingui never accesses rgbs[-1]
-            init_pair(p, fgId, bgId);
+            init_pair(mainPair, fgId, bgId);
+            init_pair(modalPair, fgId, popupBgId);
         }
-        pairMap[r] = p;
+        pairMap[r] = mainPair;
+        popupPairMap[r] = modalPair;
     }
 
     // Set stdscr default background to TextNormal pair so entire window has theme background
@@ -287,7 +228,8 @@ chtype ThemeEngine::GetAttr(ColorRole role) const {
     using enum ColorRole;
     int idx = std::to_underlying(role);
     if (idx >= 0 && idx < std::to_underlying(Count)) {
-        return COLOR_PAIR(pairMap[idx]);
+        short pair = modalContext ? popupPairMap[idx] : pairMap[idx];
+        return COLOR_PAIR(pair);
     }
     return A_NORMAL;
 }
