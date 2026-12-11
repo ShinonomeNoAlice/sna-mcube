@@ -1150,6 +1150,7 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
 
     ColorRole borderRole = ColorRole::Border;
     std::string titleStr = "active rack: [" + presetName + "]";
+    std::string presetHighlightSuffix;
 
     if (currentModal == ModalType::PluginManager) {
         borderRole = ColorRole::StatusWarning;
@@ -1158,17 +1159,27 @@ void RackTui::DrawRackPanel(int& curY, int width, int height) {
         borderRole = ColorRole::StatusWarning;
         titleStr = "active rack: [" + presetName + "] (edit window name)";
     } else if (currentModal == ModalType::PresetPicker) {
-        borderRole = ColorRole::BorderActive;
+        borderRole = ColorRole::Border;
         auto presets = PresetManager::Instance().GetAvailablePresets();
         std::string candName = presetName;
         if (!presets.empty()) {
             int idx = std::clamp(modalSelectedIndex, 0, static_cast<int>(presets.size()) - 1);
             candName = presets[idx].name;
         }
-        titleStr = "active rack: [ < " + candName + " > ] (preset mode)";
+        titleStr = "active rack:";
+        presetHighlightSuffix = "[ < " + candName + " > ] (preset mode) ";
     }
 
     DrawBox(stdscr, curY, 1, panelH, panelW, titleStr, borderRole);
+    if (!presetHighlightSuffix.empty()) {
+        int hlX = 1 + 3 + 1 + static_cast<int>(titleStr.length()) + 1;
+        int maxHlLen = (1 + panelW - 3) - hlX;
+        if (maxHlLen > 0) {
+            ThemeEngine::Instance().ApplyAttr(stdscr, ColorRole::BorderActive);
+            mvwaddnstr(stdscr, curY, hlX, presetHighlightSuffix.c_str(), maxHlLen);
+            ThemeEngine::Instance().RemoveAttr(stdscr, ColorRole::BorderActive);
+        }
+    }
 
     // Dynamic grid layout with exact alignment:
     // colMarker = 2 (2 chars: "> " or "  ")
