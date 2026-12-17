@@ -1078,6 +1078,7 @@ void RackAudioEngine::AudioThreadProc(std::stop_token st) {
                     wasapiLockReleased = false;
                     wasapiPaused = false;
                     wasapiStopped = false;
+                    lastRenderTimestamp = std::chrono::steady_clock::now();
                 } else {
                     if (hAudioReady) {
                         WaitForSingleObject(hAudioReady, 20);
@@ -1100,6 +1101,7 @@ void RackAudioEngine::AudioThreadProc(std::stop_token st) {
                 wasapiStopped = false;
                 wasapiPaused = false;
                 wasapiLockReleased = false;
+                lastRenderTimestamp = std::chrono::steady_clock::now();
             } else if (wasapiPaused) {
                 // Resumed from pause: restart the audio client directly so
                 // playback continues immediately from the exact paused position with
@@ -1114,6 +1116,7 @@ void RackAudioEngine::AudioThreadProc(std::stop_token st) {
                 }
                 wasapiPaused = false;
                 wasapiLockReleased = false;
+                lastRenderTimestamp = std::chrono::steady_clock::now();
             }
         }
         // ─────────────────────────────────────────────────────────────────────
@@ -1150,7 +1153,10 @@ void RackAudioEngine::AudioThreadProc(std::stop_token st) {
                 Sleep(50);
                 if (auto recRes = InitWasapiDac(true); recRes) {
                     LogInfo("AudioThreadProc: DAC stream recovered after event timeout");
-                    wasapiStopped = true;
+                    wasapiStopped = false;
+                    wasapiPaused = false;
+                    wasapiLockReleased = false;
+                    lastRenderTimestamp = std::chrono::steady_clock::now();
                 } else {
                     LogWarning(std::format("AudioThreadProc: DAC stream recovery failed: {}", recRes.error()));
                     Sleep(250);
@@ -1175,6 +1181,12 @@ void RackAudioEngine::AudioThreadProc(std::stop_token st) {
             : configuredBufferMs;
         if (expectedPeriodMs > 0.0 && elapsedMs > expectedPeriodMs * 2.5 && elapsedMs < 2000.0) {
             consecutiveGlitches++;
+            static auto lastGlitchLog = std::chrono::steady_clock::time_point{};
+            if (nowRender - lastGlitchLog >= std::chrono::seconds(2)) {
+                lastGlitchLog = nowRender;
+                LogWarning(std::format("AudioThreadProc: WASAPI period stall {:.2f} ms (expected {:.2f} ms, dspLoad {:.1f}%)",
+                    elapsedMs, expectedPeriodMs, dspLoadPercent.load(std::memory_order_relaxed)));
+            }
         } else {
             consecutiveGlitches = 0;
         }
@@ -1190,7 +1202,10 @@ void RackAudioEngine::AudioThreadProc(std::stop_token st) {
             Sleep(50);
             if (auto recRes = InitWasapiDac(true); recRes) {
                 LogInfo("AudioThreadProc: DAC stream recovered successfully");
-                wasapiStopped = true;
+                wasapiStopped = false;
+                wasapiPaused = false;
+                wasapiLockReleased = false;
+                lastRenderTimestamp = std::chrono::steady_clock::now();
             } else {
                 LogWarning(std::format("AudioThreadProc: DAC stream recovery failed: {}", recRes.error()));
                 Sleep(250);
